@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Sparkles, ShieldCheck, Check, Loader2, Lock, X, AlertTriangle, CreditCard, Zap } from 'lucide-react';
+import { Sparkles, ShieldCheck, Check, Loader2, Lock, X, AlertTriangle, CreditCard, Zap, Gift, ChevronDown } from 'lucide-react';
 import { SubscriptionService, SubscriptionState } from '../services/SubscriptionService';
 import { platformService } from '../services/PlatformService';
 import { ApiService } from '../services/ApiService';
+import { ReferralService, CheckoutPreviewResult } from '../services/ReferralService';
+import { CloudStatsService } from '../services/CloudStatsService';
 import { DodoPayments } from 'dodopayments-checkout';
 import { cn } from '../lib/utils';
 
@@ -22,6 +24,14 @@ export function SubscriptionPaywallModal({ onClose, onActivated, onViewLegal }: 
   const [restoreLoading, setRestoreLoading] = useState(false);
   const [isTrialUsed, setIsTrialUsed] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState<'pro_monthly' | 'pro_yearly'>('pro_monthly');
+
+  // Optional Referral / Coupon Code state for existing unreferred users
+  const [showReferralInput, setShowReferralInput] = useState(false);
+  const [referralCodeInput, setReferralCodeInput] = useState(() => ReferralService.getPendingReferralCode() || '');
+  const [appliedReferralCode, setAppliedReferralCode] = useState<string | null>(null);
+  const [referralBusy, setReferralBusy] = useState(false);
+  const [referralFeedback, setReferralFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [checkoutPreview, setCheckoutPreview] = useState<CheckoutPreviewResult | null>(null);
 
   useEffect(() => {
     // Determine current trial used state and Device ID
@@ -43,6 +53,51 @@ export function SubscriptionPaywallModal({ onClose, onActivated, onViewLegal }: 
     }
   }, []);
 
+  // Refresh live line-item billing breakdown whenever selected plan or applied code changes
+  useEffect(() => {
+    if (!CloudStatsService.getCurrentUser()) return;
+    let cancelled = false;
+    ReferralService.previewCheckout(selectedPlan, appliedReferralCode || undefined)
+      .then((preview) => {
+        if (!cancelled) {
+          setCheckoutPreview(preview);
+        }
+      })
+      .catch(() => {
+        // Non-blocking preview notice
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPlan, appliedReferralCode]);
+
+  const handleApplyReferralCode = async () => {
+    const trimmed = referralCodeInput.trim().toUpperCase();
+    if (!trimmed) {
+      setReferralFeedback({ type: 'error', text: 'Enter a referral code (e.g. TB-8X92KM).' });
+      return;
+    }
+    setReferralBusy(true);
+    setReferralFeedback(null);
+    try {
+      const preview = await ReferralService.previewCheckout(selectedPlan, trimmed);
+      setCheckoutPreview(preview);
+      if (preview.referralError) {
+        setReferralFeedback({ type: 'error', text: preview.referralError });
+        return;
+      }
+      // Bind referral code atomically so both Dodo and Mobile IAP flows attribute referrer A
+      const bindRes = await ReferralService.bindReferralCode(trimmed, 'CHECKOUT_CODE');
+      setAppliedReferralCode(trimmed);
+      ReferralService.clearPendingReferralCode();
+      setReferralFeedback({ type: 'success', text: bindRes.message || '10% welcome discount applied!' });
+    } catch (err: any) {
+      setReferralFeedback({ type: 'error', text: err?.message || 'Could not apply referral code.' });
+    } finally {
+      setReferralBusy(false);
+    }
+  };
+
   const handleStartTrial = async () => {
     setTrialLoading(true);
     setErrorText(null);
@@ -63,6 +118,8 @@ export function SubscriptionPaywallModal({ onClose, onActivated, onViewLegal }: 
       const { UniversalPaymentsAdapter } = await import('../services/UniversalPaymentsAdapter');
       await UniversalPaymentsAdapter.requestPurchase({
         planId,
+        referralCode: appliedReferralCode || undefined,
+        deviceFingerprint: deviceId || undefined,
         onSuccess: (nextState) => {
           onActivated(nextState);
         },
@@ -286,12 +343,95 @@ export function SubscriptionPaywallModal({ onClose, onActivated, onViewLegal }: 
                     </div>
                   );
                 })()}
+                {/* Optional Referral / Coupon Code Capture for Existing Unreferred Users */}
+                {CloudStatsService.getCurrentUser() && !checkoutPreview?.alreadyReferred && !appliedReferralCode && (
+                  <div className="pt-2 space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowReferralInput((prev) => !prev)}
+                      className="w-full flex items-center justify-between text-[11px] font-semibold text-[#FF8533] hover:text-[#FF6B00] transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Gift size={12} />
+                        <span>Have a referral or coupon code?</span>
+                      </span>
+                      <ChevronDown
+                        size={13}
+                        className={cn('transition-transform duration-200', showReferralInput && 'rotate-180')}
+                      />
+                    </button>
+
+                    {showReferralInput && (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={referralCodeInput}
+                          onChange={(e) => setReferralCodeInput(e.target.value.toUpperCase())}
+                          placeholder="TB-8X92KM"
+                          maxLength={14}
+                          className="flex-1 px-3 py-2 rounded-xl bg-[#0B0D10] border border-white/15 text-xs font-mono font-bold text-white placeholder:text-zinc-500 outline-none focus:border-[#FF6B00]"
+                        />
+                        <button
+                          type="button"
+                          disabled={referralBusy}
+                          onClick={handleApplyReferralCode}
+                          className="px-3.5 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#FF8533] text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {referralBusy ? 'Checking...' : 'Apply'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {referralFeedback && (
+                  <p
+                    className={cn(
+                      'text-[11px] font-medium leading-snug',
+                      referralFeedback.type === 'success' ? 'text-emerald-400' : 'text-red-400'
+                    )}
+                  >
+                    {referralFeedback.text}
+                  </p>
+                )}
+
+                {/* Transparent Line-Item Billing Preview (Gross GST + Active Referral Discount) */}
+                {checkoutPreview && (
+                  <div className="p-3 rounded-xl bg-[#0B0D10] border border-white/10 space-y-1.5 text-[11px]">
+                    <div className="flex justify-between text-zinc-400">
+                      <span>Base Plan</span>
+                      <span className="font-mono tabular-nums text-zinc-200">
+                        ₹{checkoutPreview.breakdown.base_amount.toFixed(2)}
+                      </span>
+                    </div>
+                    {checkoutPreview.breakdown.discount_pct > 0 && (
+                      <div className="flex justify-between text-emerald-400">
+                        <span>Referral Discount ({checkoutPreview.breakdown.discount_pct}%)</span>
+                        <span className="font-mono tabular-nums">
+                          −₹{checkoutPreview.breakdown.discount_amount.toFixed(2)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-zinc-400">
+                      <span>GST ({checkoutPreview.breakdown.tax_rate_pct}% on gross base)</span>
+                      <span className="font-mono tabular-nums text-zinc-300">
+                        +₹{checkoutPreview.breakdown.tax_amount.toFixed(2)}
+                      </span>
+                    </div>
+                    <div className="pt-1.5 border-t border-white/10 flex justify-between font-bold text-white">
+                      <span>Estimated Total</span>
+                      <span className="font-mono tabular-nums text-[#FF8533]">
+                        ₹{checkoutPreview.breakdown.net_payable.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <button
                 disabled={!!purchaseLoading}
                 onClick={() => handleStartDodoCheckout(selectedPlan)}
-                className="w-full py-3 bg-gradient-to-r from-accent to-accent-hover text-white rounded-xl text-xs font-bold transition-all text-center cursor-pointer flex items-center justify-center gap-1.5 shadow-md shadow-accent/20 hover:opacity-95"
+                className="w-full py-3 bg-gradient-to-r from-[#FF6B00] to-[#FF8533] text-white rounded-xl text-xs font-bold transition-all text-center cursor-pointer flex items-center justify-center gap-1.5 shadow-md shadow-[#FF6B00]/20 hover:opacity-95"
               >
                 {purchaseLoading === selectedPlan ? (
                   <>

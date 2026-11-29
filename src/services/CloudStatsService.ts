@@ -642,14 +642,133 @@ export class CloudStatsService {
     }
   }
 
+  static async syncPersonalGoals(goals: string, aiAssessment?: string): Promise<void> {
+    const trimmedGoals = (goals || '').trim().slice(0, 1500);
+    const trimmedAssessment = (aiAssessment || '').trim().slice(0, 1500);
+    const now = Date.now();
+
+    if (this.initialized && this.currentUser && this.db) {
+      const uid = this.currentUser.uid;
+      const email = (this.currentUser.email || '').slice(0, 254);
+      const displayName = (this.currentUser.displayName || email.split('@')[0] || 'User').slice(0, 120);
+
+      // 1. Write to dedicated top-level /personal_learning_goals/{uid} collection
+      try {
+        const topGoalPayload: Record<string, any> = {
+          userId: uid,
+          email,
+          displayName,
+          goals: trimmedGoals,
+          priority: 'top',
+          personalizationWeight: 0.4,
+          updatedAt: now
+        };
+        if (trimmedAssessment) {
+          topGoalPayload.aiAssessment = trimmedAssessment;
+        }
+        await setDoc(doc(this.db, 'personal_learning_goals', uid), topGoalPayload, { merge: true });
+      } catch (e) {
+        console.warn('[CloudStatsService] Could not sync top-level personal_learning_goals doc:', e);
+      }
+
+      // 2. Also store at the top level of /users/{uid} for immediate top-level user record lookup
+      try {
+        const userGoalPatch: Record<string, any> = {
+          personalLearningGoals: trimmedGoals,
+          personalGoalsPriority: 'top',
+          personalGoalsUpdatedAt: now,
+          updatedAt: now
+        };
+        if (trimmedAssessment) {
+          userGoalPatch.personalGoalsAssessment = trimmedAssessment;
+        }
+        await setDoc(doc(this.db, 'users', uid), userGoalPatch, { merge: true });
+      } catch (e) {
+        console.warn('[CloudStatsService] Could not sync top-level user goal fields:', e);
+      }
+    }
+
+    // 3. Synchronize with backend API so server-side generators & cache reflect the goal instantaneously
+    try {
+      const { ApiService, API_ENDPOINTS } = await import('./ApiService');
+      const token = await this.getIdToken();
+      if (token) {
+        await ApiService.fetch(API_ENDPOINTS.USER_PERSONAL_GOALS, {
+          method: 'POST',
+          body: JSON.stringify({
+            goals: trimmedGoals,
+            aiAssessment: trimmedAssessment || undefined
+          })
+        });
+      }
+    } catch (apiErr) {
+      console.warn('[CloudStatsService] Non-fatal backend personal goals sync notice:', apiErr);
+    }
+  }
+
+  static async getPersonalLearningGoals(): Promise<{ goals: string; aiAssessment?: string; updatedAt?: number } | null> {
+    if (!this.initialized || !this.currentUser || !this.db) return null;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+
+    const uid = this.currentUser.uid;
+    try {
+      const [topGoalSnap, userSnap, profileSnap] = await Promise.all([
+        getDoc(doc(this.db, 'personal_learning_goals', uid)).catch(() => null),
+        getDoc(doc(this.db, 'users', uid)).catch(() => null),
+        getDoc(doc(this.db, 'users', uid, 'settings', 'profile')).catch(() => null)
+      ]);
+
+      if (topGoalSnap && topGoalSnap.exists()) {
+        const data = topGoalSnap.data();
+        if (typeof data?.goals === 'string' && data.goals.trim()) {
+          return {
+            goals: data.goals.trim(),
+            aiAssessment: typeof data?.aiAssessment === 'string' ? data.aiAssessment : undefined,
+            updatedAt: typeof data?.updatedAt === 'number' ? data.updatedAt : undefined
+          };
+        }
+      }
+
+      if (userSnap && userSnap.exists()) {
+        const data = userSnap.data();
+        if (typeof data?.personalLearningGoals === 'string' && data.personalLearningGoals.trim()) {
+          return {
+            goals: data.personalLearningGoals.trim(),
+            aiAssessment: typeof data?.personalGoalsAssessment === 'string' ? data.personalGoalsAssessment : undefined,
+            updatedAt: typeof data?.personalGoalsUpdatedAt === 'number' ? data.personalGoalsUpdatedAt : undefined
+          };
+        }
+      }
+
+      if (profileSnap && profileSnap.exists()) {
+        const pData = profileSnap.data()?.data;
+        if (typeof pData?.goals === 'string' && pData.goals.trim()) {
+          return {
+            goals: pData.goals.trim(),
+            aiAssessment: typeof pData?.aiAssessment === 'string' ? pData.aiAssessment : undefined,
+            updatedAt: typeof pData?.lastUpdated === 'number' ? pData.lastUpdated : undefined
+          };
+        }
+      }
+
+      return null;
+    } catch (e) {
+      console.warn('[CloudStatsService] Error fetching personal learning goals:', e);
+      return null;
+    }
+  }
+
   static async syncProfile(profile: any) {
     if (!this.initialized || !this.currentUser || !this.db) return;
-    const path = `users/${this.currentUser.uid}/settings/profile`;
     try {
       await setDoc(doc(this.db, 'users', this.currentUser.uid, 'settings', 'profile'), {
         data: profile,
         updatedAt: Date.now()
       });
+
+      if (typeof profile?.goals === 'string' && profile.goals.trim()) {
+        void this.syncPersonalGoals(profile.goals, profile.aiAssessment);
+      }
     } catch (e) {
       console.warn('[CloudStatsService] Could not sync profile to remote:', e);
     }
@@ -684,18 +803,54 @@ export class CloudStatsService {
     }
     try {
       const uid = this.currentUser.uid;
-      const [progressSnap, fluencySnap, profileSnap, subscriptionSnap, preferencesSnap] = await Promise.all([
+      const [progressSnap, fluencySnap, profileSnap, subscriptionSnap, preferencesSnap, topGoalSnap, userSnap] = await Promise.all([
         getDoc(doc(this.db, 'users', uid, 'stats', 'progress')).catch(() => null),
         getDoc(doc(this.db, 'users', uid, 'stats', 'fluency')).catch(() => null),
         getDoc(doc(this.db, 'users', uid, 'settings', 'profile')).catch(() => null),
         getDoc(doc(this.db, 'users', uid, 'settings', 'subscription')).catch(() => null),
-        getDoc(doc(this.db, 'users', uid, 'settings', 'preferences')).catch(() => null)
+        getDoc(doc(this.db, 'users', uid, 'settings', 'preferences')).catch(() => null),
+        getDoc(doc(this.db, 'personal_learning_goals', uid)).catch(() => null),
+        getDoc(doc(this.db, 'users', uid)).catch(() => null)
       ]);
+
+      const baseProfile = profileSnap && profileSnap.exists() ? profileSnap.data().data : null;
+      const topGoalData = topGoalSnap && topGoalSnap.exists() ? topGoalSnap.data() : null;
+      const userDocData = userSnap && userSnap.exists() ? userSnap.data() : null;
+
+      // Top-level personal_learning_goals takes highest priority over nested profile
+      const topGoals =
+        (typeof topGoalData?.goals === 'string' && topGoalData.goals.trim())
+          ? topGoalData.goals.trim()
+          : (typeof userDocData?.personalLearningGoals === 'string' && userDocData.personalLearningGoals.trim())
+          ? userDocData.personalLearningGoals.trim()
+          : (typeof baseProfile?.goals === 'string' ? baseProfile.goals : '');
+
+      const topAssessment =
+        (typeof topGoalData?.aiAssessment === 'string' && topGoalData.aiAssessment.trim())
+          ? topGoalData.aiAssessment.trim()
+          : (typeof userDocData?.personalGoalsAssessment === 'string' && userDocData.personalGoalsAssessment.trim())
+          ? userDocData.personalGoalsAssessment.trim()
+          : baseProfile?.aiAssessment;
+
+      const mergedProfile = (baseProfile || topGoals)
+        ? {
+            name: baseProfile?.name || this.currentUser.displayName || 'User',
+            email: baseProfile?.email || this.currentUser.email || '',
+            ...baseProfile,
+            goals: topGoals,
+            ...(topAssessment ? { aiAssessment: topAssessment } : {}),
+            lastUpdated: Math.max(
+              Number(baseProfile?.lastUpdated || 0),
+              Number(topGoalData?.updatedAt || 0),
+              Number(userDocData?.personalGoalsUpdatedAt || 0)
+            ) || Date.now()
+          }
+        : null;
 
       return {
         progress: progressSnap && progressSnap.exists() ? progressSnap.data().data : null,
         fluency: fluencySnap && fluencySnap.exists() ? fluencySnap.data().data : null,
-        profile: profileSnap && profileSnap.exists() ? profileSnap.data().data : null,
+        profile: mergedProfile,
         subscription: subscriptionSnap && subscriptionSnap.exists() ? subscriptionSnap.data() : null,
         preferences: preferencesSnap && preferencesSnap.exists() ? preferencesSnap.data() : null
       };

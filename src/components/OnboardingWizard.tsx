@@ -725,7 +725,7 @@ export function OnboardingWizard({ onComplete, onViewLegal }: OnboardingWizardPr
                     className="underline hover:text-accent font-semibold transition-colors cursor-pointer"
                   >
                     Privacy Policy
-                  </button>.
+                  </button>, including encrypted 6-month storage of AI customer support chats.
                 </p>
               </div>
             </motion.div>

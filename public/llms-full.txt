@@ -1,0 +1,70 @@
+# Talky Bean — Complete Knowledge & Discovery Reference (llms-full.txt)
+
+> Talky Bean is an AI-powered voice coach and multilingual fluency platform built exclusively for adult language learners (18+). It combines real-time AI speaking partners, 40% personal-goal customized reading and listening comprehension modules, grammar drills, vocabulary vaults, and global proficiency exam practice across 11 languages on Web, Android, and iOS.
+
+## 1. Organization & Trust Profile
+- **Business Name:** Talky Bean
+- **Website:** https://talkybean.com/
+- **Brand Logo:** https://talkybean.com/brand-logo.svg
+- **Category:** Educational Technology (EdTech) / AI Language Learning Software
+- **Operator & Origin:** Operated in India as an independent Educational Technology software venture (formal corporate & MSME registration pending).
+- **Eligibility:** Strictly 18+ adult learners only.
+- **Primary Contact Channel:** Authenticated In-App Help & Support Portal (`Settings > Help & Support`) with server-issued ticket IDs, 24-hour acknowledgement, and 15-day statutory resolution.
+- **Business Email:** {{CONTACT_EMAIL_LINE}}
+- **Public Trust Pages:**
+  - Overview: https://talkybean.com/landing
+  - About: https://talkybean.com/about
+  - Contact: https://talkybean.com/contact
+  - Terms of Service: https://talkybean.com/terms
+  - Privacy Policy: https://talkybean.com/privacy
+  - Account Deletion: https://talkybean.com/delete-account
+
+## 2. Supported Languages & Exam Frameworks (11 Languages)
+1. **German (Deutsch)** — CEFR (A1–C1)
+2. **French (Français)** — DELF / CEFR (A1–C1)
+3. **Spanish (Español)** — DELE / CEFR (A1–C1)
+4. **Italian (Italiano)** — CILS / CEFR (A1–C1)
+5. **Portuguese (Português)** — CAPLE / CEFR (A1–C1)
+6. **Mandarin Chinese (中文)** — HSK 3.0 (Levels 1–5)
+7. **Korean (한국어)** — TOPIK (Levels 1–5)
+8. **Japanese (日本語)** — JLPT (N5–N1)
+9. **Russian (Русский)** — TORFL / TRKI (TEU–TRKI-3)
+10. **Irish (Gaeilge)** — TEG / CEFR (A1–C1)
+11. **Finnish (Suomi)** — YKI (Levels 1–5)
+
+*Non-Affiliation Notice:* Talky Bean's exam-aligned exercises are independent self-study aids and are not affiliated with or accredited by official examination boards.
+
+## 3. Core Learning Capabilities
+- **Real-Time AI Talking Partners:** Voice-first interactive conversational roleplays across 50+ everyday, travel, and professional scenarios with customizable speaking speed, auto-mic delay, and Formal/Casual tone.
+- **Personal Goal Engine (40% Custom Content):** When learners share their Personal Learning Goals in Settings, those goals are prioritized at the top of their profile so 40% of newly generated Reading and Listening modules—passages, audio scripts, vocabulary, and comprehension questions—directly reflect the learner's stated goal.
+- **Reading Mastery Modules:** Level-calibrated passages with interactive tap-to-translate offline/hybrid dictionaries, 5 Multiple Choice questions, and 5 True/False checks.
+- **Listening Exam Lab:** Multi-part (Teil 1, Teil 2, Teil 3) listening comprehension exercises targeting global, detailed, and selective listening skills.
+- **Native Fluency Mirror:** Automated feedback on pronunciation clarity, cadence, grammar accuracy, and vocabulary richness.
+- **Vocabulary Vault & Grammar Lab:** Saved flashcards, contextual examples, and level-appropriate grammar practice.
+
+## 4. Pricing, Free Trial & Referral Program
+- **14-Day Free Trial:** Risk-free full Talky Bean Pro trial for 14 days with no credit card required (one trial per user/device).
+- **Talky Bean Pro Monthly Plan:** ₹500/month + applicable 18% GST in India, with localized international pricing across Web (Dodo Payments), Android (Google Play Billing via RevenueCat), and iOS (Apple StoreKit via RevenueCat).
+- **Referral Discounts (Up to 100% Off Base Plan):**
+  - Referred learners receive a 10% welcome discount on their first subscription.
+  - Active Pro referrers earn +30% off their upcoming monthly base plan for each active paying referred learner, strictly capped at `min(100, baseDiscount + 30 × activePaidReferrals)`.
+  - Referral discounts apply only to base subscription pricing (statutory 18% GST is calculated on the full gross base price per tax regulations) and carry zero cash payout, wallet credit, or monetary winnings.
+
+## 5. Privacy, Data Isolation & Regulatory Compliance (India)
+- **What Data We Collect:** Account identity (email, display name, Firebase UID, 18+ confirmation), learning progress, optional Personal Learning Goals, voice/UI preferences, speech-to-text transcripts (no permanent raw voice audio stored), subscription/GST billing references (no full card numbers stored), and encrypted 6-month AI support chat archives.
+- **Strict Single-User Isolation:** Every Firestore collection/subcollection, Firebase Storage upload folder (`uploads/{uid}/`, `avatars/{uid}/`), and backend API route enforces cryptographic Firebase UID ownership with default-deny rules. No user can view, query, list, or collect another user's data. Referral views display anonymized labels only.
+- **DPDP Act, 2023 & IT Rules, 2021:** Purpose-limited consent, Section 9 adult-only (18+) safeguard, instant self-service account erasure at `/delete-account`, and Grievance Redressal via `Settings > Help & Support` (24-hour acknowledgement / 15-day resolution).
+- **SEBI Non-Applicability:** Talky Bean is strictly an educational language platform and does not provide financial, securities, or investment advice.
+- **PROGA 2025 Non-Applicability:** Talky Bean is strictly an EdTech study platform and not an online game, online money game, betting, or wagering service under the Promotion and Regulation of Online Gaming Act (PROGA), 2025.
+
+## 6. Frequently Asked Questions
+- **Q: How does Talky Bean help me speak fluently?**
+  A: Talky Bean pairs a real-time AI voice partner with instant pronunciation and grammar feedback across 50+ real-life roleplays so adult learners actively speak every session.
+- **Q: Which languages are supported?**
+  A: German (CEFR), French (DELF), Spanish (DELE), Italian (CILS), Portuguese (CAPLE), Mandarin Chinese (HSK 3.0), Korean (TOPIK), Japanese (JLPT), Russian (TORFL/TRKI), Irish (TEG), and Finnish (YKI).
+- **Q: How does Personal Learning Goal customization work?**
+  A: Any goal saved in Settings is prioritized so 40% of newly generated Reading and Listening module content matches your stated topic or goal.
+- **Q: How much does Talky Bean Pro cost?**
+  A: New users start with a 14-day risk-free free trial. Talky Bean Pro is ₹500/month + 18% GST in India (localized globally), with up to 100% off base subscription fees through active paying referrals.
+- **Q: How is my data protected?**
+  A: Voice recognition runs on-device without storing raw audio recordings, database and storage rules isolate every record to your own account UID, and you can delete your account and cloud data anytime at `/delete-account`.

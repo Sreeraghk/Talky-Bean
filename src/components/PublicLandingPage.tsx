@@ -14,6 +14,8 @@ interface PublicLandingPageProps {
   onLoginClick: () => void;
   onNavigateLegal?: (doc: 'terms' | 'privacy') => void;
   onNavigateDeleteAccount?: () => void;
+  onNavigateAbout?: () => void;
+  onNavigateContact?: () => void;
   onOpenSupport?: () => void;
 }
 
@@ -23,6 +25,8 @@ export function PublicLandingPage({
   onLoginClick, 
   onNavigateLegal,
   onNavigateDeleteAccount,
+  onNavigateAbout,
+  onNavigateContact,
   onOpenSupport
 }: PublicLandingPageProps) {
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(null);
@@ -31,19 +35,23 @@ export function PublicLandingPage({
   const faqs = [
     {
       q: "How does Talky Bean help me speak fluently?",
-      a: "Talky Bean combines real-time AI conversation partner with instant pronunciation feedback, native fluency analysis, and 50+ real-world roleplay scenarios. You practice actual speaking rather than just filling in multiple-choice blanks."
+      a: "Talky Bean combines a real-time AI voice conversation partner with instant pronunciation feedback, native fluency analysis, and 50+ real-world roleplay scenarios. You practice active speaking rather than passive multiple-choice drills."
+    },
+    {
+      q: "Which languages and global exams are supported?",
+      a: "Talky Bean supports 11 world languages aligned to global proficiency frameworks: German (CEFR A1–C1), French (DELF), Spanish (DELE), Italian (CILS), Portuguese (CAPLE), Mandarin Chinese (HSK 3.0), Korean (TOPIK), Japanese (JLPT N5–N1), Russian (TORFL/TRKI), Irish (TEG), and Finnish (YKI)."
+    },
+    {
+      q: "How do Personal Learning Goals customize my Reading and Listening modules?",
+      a: "When you share your personal learning goals in Settings, Talky Bean prioritizes them at the top of your learner profile so 40% of every newly generated Reading and Listening module—including passages, audio scripts, vocabulary, and comprehension questions—directly aligns with your goal."
     },
     {
       q: "Is there a free trial available?",
-      a: "Yes! Every new user can activate a 14-day risk-free Pro trial with zero credit card required. You get unlimited conversation practice and immediate access to all language modules."
+      a: "Yes! Every new adult user (18+) can activate a 14-day risk-free Talky Bean Pro trial with zero credit card required. You get full access to AI voice conversations, personalized modules, and all 11 supported languages."
     },
     {
-      q: "Which languages are currently supported?",
-      a: "We support English, German, French, Spanish, Italian, Portuguese, Japanese, Chinese, Russian, Dutch, and Korean with custom dialect and regional accent adaptability."
-    },
-    {
-      q: "Can I use Talky Bean on mobile devices or native apps?",
-      a: "Absolutely. Talky Bean is fully optimized for all mobile browsers and deep-links seamlessly into native app wrappers on Android and iOS."
+      q: "Can I use Talky Bean on mobile devices, and how is my privacy protected?",
+      a: "Yes. Talky Bean works seamlessly across Web, Android, and iOS. Built exclusively for adult learners (18+), it uses on-device speech recognition without storing permanent raw audio recordings, follows India's DPDP Act 2023 and IT Rules 2021 grievance standards, and supports instant self-service account deletion."
     }
   ];
 
@@ -64,12 +72,36 @@ export function PublicLandingPage({
             </div>
           </div>
 
-          <div className="hidden md:flex items-center space-x-8 text-sm font-semibold text-text-muted">
-            <a href="#features" className="hover:text-accent transition-colors">Features</a>
-            <a href="#languages" className="hover:text-accent transition-colors">Languages</a>
-            <a href="#pricing" className="hover:text-accent transition-colors">Pricing</a>
-            <a href="#faq" className="hover:text-accent transition-colors">FAQ</a>
-          </div>
+          <nav aria-label="Primary Navigation" className="hidden md:flex items-center space-x-7 text-sm font-semibold text-text-muted">
+            <a href="#features" className="hover:text-accent transition-colors whitespace-nowrap shrink-0">Features</a>
+            <a href="#languages" className="hover:text-accent transition-colors whitespace-nowrap shrink-0">Languages</a>
+            <a href="#pricing" className="hover:text-accent transition-colors whitespace-nowrap shrink-0">Pricing</a>
+            <a
+              href="/about"
+              onClick={(e) => {
+                if (onNavigateAbout) {
+                  e.preventDefault();
+                  onNavigateAbout();
+                }
+              }}
+              className="hover:text-accent transition-colors whitespace-nowrap shrink-0"
+            >
+              About
+            </a>
+            <a
+              href="/contact"
+              onClick={(e) => {
+                if (onNavigateContact) {
+                  e.preventDefault();
+                  onNavigateContact();
+                }
+              }}
+              className="hover:text-accent transition-colors whitespace-nowrap shrink-0"
+            >
+              Contact
+            </a>
+            <a href="#faq" className="hover:text-accent transition-colors whitespace-nowrap shrink-0">FAQ</a>
+          </nav>
 
           <div className="flex items-center space-x-3">
             <button
@@ -89,6 +121,7 @@ export function PublicLandingPage({
         </div>
       </header>
 
+      <main className="flex-1">
       {/* Hero Section */}
       <section className="relative pt-12 pb-20 md:pt-20 md:pb-32 overflow-hidden">
         <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-accent/10 rounded-full blur-3xl pointer-events-none" />
@@ -334,72 +367,138 @@ export function PublicLandingPage({
           </div>
 
           <div className="space-y-4">
-            {faqs.map((faq, idx) => (
-              <div 
-                key={idx}
-                className="bg-card-bg border border-app-border rounded-2xl overflow-hidden transition-all"
-              >
-                <button
-                  onClick={() => setOpenFaqIndex(openFaqIndex === idx ? null : idx)}
-                  className="w-full p-6 text-left font-bold text-sm sm:text-base text-text-main flex items-center justify-between cursor-pointer"
+            {faqs.map((faq, idx) => {
+              const isOpen = openFaqIndex === idx;
+              return (
+                <article
+                  key={idx}
+                  className="bg-card-bg border border-app-border rounded-2xl overflow-hidden transition-all"
                 >
-                  <span>{faq.q}</span>
-                  <ChevronDown size={18} className={`text-text-muted transition-transform ${openFaqIndex === idx ? 'rotate-180' : ''}`} />
-                </button>
-                {openFaqIndex === idx && (
-                  <div className="px-6 pb-6 text-xs sm:text-sm text-text-muted leading-relaxed border-t border-app-border/30 pt-4">
+                  <h3 className="m-0">
+                    <button
+                      type="button"
+                      aria-expanded={isOpen}
+                      onClick={() => setOpenFaqIndex(isOpen ? null : idx)}
+                      className="w-full p-6 text-left font-bold text-sm sm:text-base text-text-main flex items-center justify-between cursor-pointer"
+                    >
+                      <span>{faq.q}</span>
+                      <ChevronDown size={18} className={`text-text-muted transition-transform shrink-0 ml-3 ${isOpen ? 'rotate-180' : ''}`} />
+                    </button>
+                  </h3>
+                  <div
+                    className={
+                      isOpen
+                        ? "px-6 pb-6 text-xs sm:text-sm text-text-muted leading-relaxed border-t border-app-border/30 pt-4"
+                        : "sr-only"
+                    }
+                  >
                     {faq.a}
                   </div>
-                )}
-              </div>
-            ))}
+                </article>
+              );
+            })}
           </div>
         </div>
       </section>
+      </main>
 
       {/* Footer */}
       <footer className="mt-auto bg-card-bg border-t border-app-border/40 py-12">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-6">
-          <div className="flex items-center space-x-3">
-            <div className="w-8 h-8 rounded-xl bg-accent flex items-center justify-center text-white font-bold">
-              <Mic size={16} />
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+          <div className="flex flex-col md:flex-row items-center justify-between gap-6">
+            <div className="flex items-center space-x-3">
+              <div className="w-8 h-8 rounded-xl bg-accent flex items-center justify-center text-white font-bold">
+                <Mic size={16} />
+              </div>
+              <span className="font-bold text-sm text-text-main">Talky Bean AI Voice Coach</span>
             </div>
-            <span className="font-bold text-sm text-text-main">Talky Bean AI Voice Coach</span>
+
+            <p className="text-xs text-text-muted text-center">
+              © {new Date().getFullYear()} Talky Bean. Exclusively designed for adult learners (18+). Built in India for global fluency.
+            </p>
+
+            <nav aria-label="Legal and Support Links" className="flex flex-wrap items-center justify-center gap-4 sm:gap-6 text-xs text-text-muted">
+              <button onClick={onEnterApp} className="hover:text-accent transition-colors cursor-pointer">App Workspace</button>
+              <a
+                href="/about"
+                onClick={(e) => {
+                  if (onNavigateAbout) {
+                    e.preventDefault();
+                    onNavigateAbout();
+                  }
+                }}
+                className="hover:text-accent transition-colors underline sm:no-underline"
+              >
+                About
+              </a>
+              <a
+                href="/contact"
+                onClick={(e) => {
+                  if (onNavigateContact) {
+                    e.preventDefault();
+                    onNavigateContact();
+                  }
+                }}
+                className="hover:text-accent transition-colors underline sm:no-underline"
+              >
+                Contact
+              </a>
+              <a href="#pricing" className="hover:text-accent transition-colors">Plans</a>
+              <a
+                href="/terms"
+                onClick={(e) => {
+                  if (onNavigateLegal) {
+                    e.preventDefault();
+                    onNavigateLegal('terms');
+                  }
+                }}
+                className="hover:text-accent transition-colors underline sm:no-underline"
+              >
+                Terms of Service
+              </a>
+              <a
+                href="/privacy"
+                onClick={(e) => {
+                  if (onNavigateLegal) {
+                    e.preventDefault();
+                    onNavigateLegal('privacy');
+                  }
+                }}
+                className="hover:text-accent transition-colors underline sm:no-underline"
+              >
+                Privacy Policy
+              </a>
+              <a
+                href="/delete-account"
+                onClick={(e) => {
+                  if (onNavigateDeleteAccount) {
+                    e.preventDefault();
+                    onNavigateDeleteAccount();
+                  }
+                }}
+                className="hover:text-red-400 transition-colors underline sm:no-underline"
+              >
+                Delete Account
+              </a>
+              <a
+                href="/llms.txt"
+                className="hover:text-accent transition-colors underline sm:no-underline"
+              >
+                LLMs.txt
+              </a>
+              {onOpenSupport && (
+                <button
+                  onClick={onOpenSupport}
+                  className="hover:text-accent transition-colors cursor-pointer underline sm:no-underline"
+                >
+                  Help &amp; Support
+                </button>
+              )}
+            </nav>
           </div>
 
-          <p className="text-xs text-text-muted">
-            © {new Date().getFullYear()} Talky Bean. Exclusively designed for adult learners (18+). Built for global fluency.
-          </p>
-
-          <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6 text-xs text-text-muted">
-            <button onClick={onEnterApp} className="hover:text-accent transition-colors cursor-pointer">App Workspace</button>
-            <a href="#pricing" className="hover:text-accent transition-colors">Plans</a>
-            <button
-              onClick={() => onNavigateLegal ? onNavigateLegal('terms') : (window.location.href = '/terms')}
-              className="hover:text-accent transition-colors cursor-pointer underline sm:no-underline"
-            >
-              Terms of Service
-            </button>
-            <button
-              onClick={() => onNavigateLegal ? onNavigateLegal('privacy') : (window.location.href = '/privacy')}
-              className="hover:text-accent transition-colors cursor-pointer underline sm:no-underline"
-            >
-              Privacy Policy
-            </button>
-            <button
-              onClick={() => onNavigateDeleteAccount ? onNavigateDeleteAccount() : (window.location.href = '/delete-account')}
-              className="hover:text-red-400 transition-colors cursor-pointer underline sm:no-underline"
-            >
-              Delete Account
-            </button>
-            {onOpenSupport && (
-              <button
-                onClick={onOpenSupport}
-                className="hover:text-accent transition-colors cursor-pointer underline sm:no-underline"
-              >
-                Help & Support
-              </button>
-            )}
+          <div className="pt-4 border-t border-app-border/30 text-[11px] text-text-muted/80 text-center leading-relaxed max-w-4xl mx-auto">
+            Talky Bean is an independent Educational Technology (EdTech) platform operated in India (corporate &amp; MSME registration pending), aligned with India&apos;s DPDP Act, 2023, IT Rules, 2021 grievance redressal, Consumer Protection (E-Commerce) Rules, 2020, and 18% GST billing transparency. Talky Bean is strictly an educational self-study tool—it is not a SEBI-regulated financial advisory platform and not an online money-gaming or wagering service under PROGA 2025.
           </div>
         </div>
       </footer>

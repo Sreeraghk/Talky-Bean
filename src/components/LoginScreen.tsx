@@ -3,28 +3,53 @@ import { motion, AnimatePresence } from 'motion/react';
 import { 
   User, Mail, Sparkles, Loader2, LogIn, Lock, 
   ArrowRight, ShieldCheck, Heart, Sparkle, Eye, EyeOff, 
-  CheckCircle2, KeyRound, AlertTriangle, ChevronDown, UserPlus, ArrowLeft
+  CheckCircle2, KeyRound, AlertTriangle, ChevronDown, UserPlus, ArrowLeft, Gift
 } from 'lucide-react';
 import { CloudStatsService } from '../services/CloudStatsService';
 import { UniversalAuthAdapter } from '../services/UniversalAuthAdapter';
 import { platformService } from '../services/PlatformService';
+import { ReferralService } from '../services/ReferralService';
+import { PublicTrustFooter, PublicNavTarget } from './PublicTrustFooter';
 
 interface LoginScreenProps {
   onSuccess?: () => void;
   onCancel?: () => void;
   onViewLegal?: (doc: 'terms' | 'privacy') => void;
+  onNavigatePublic?: (target: PublicNavTarget) => void;
 }
 
-export function LoginScreen({ onSuccess, onCancel, onViewLegal }: LoginScreenProps) {
+export function LoginScreen({ onSuccess, onCancel, onViewLegal, onNavigatePublic }: LoginScreenProps) {
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [referralCodeInput, setReferralCodeInput] = useState(
+    () => ReferralService.getPendingReferralCode() || ''
+  );
   const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'forgot'>('signin');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isAdultConfirmed, setIsAdultConfirmed] = useState(false);
+
+  const handleReferralInputChange = (val: string) => {
+    const upper = val.toUpperCase();
+    setReferralCodeInput(upper);
+    ReferralService.setPendingReferralCode(upper);
+  };
+
+  const applyPendingReferralAfterAuth = async (displayName?: string) => {
+    const code = (referralCodeInput || ReferralService.getPendingReferralCode() || '')
+      .trim()
+      .toUpperCase();
+    if (!code) return;
+    try {
+      await ReferralService.bindReferralCode(code, 'DEEP_LINK', displayName);
+      ReferralService.clearPendingReferralCode();
+    } catch {
+      // Non-blocking: App.tsx will also retry/clean up invalid or already-bound codes
+    }
+  };
 
   const toggleAuthMode = (mode: 'signin' | 'signup' | 'forgot') => {
     setAuthMode(mode);
@@ -102,9 +127,11 @@ export function LoginScreen({ onSuccess, onCancel, onViewLegal }: LoginScreenPro
             });
           } catch {}
         }
+        await applyPendingReferralAfterAuth(name.trim() || user?.displayName || undefined);
         triggerNotification('Account created successfully! Syncing profile...');
       } else {
-        await CloudStatsService.loginWithEmail(email.trim(), password);
+        const signedInUser = await CloudStatsService.loginWithEmail(email.trim(), password);
+        await applyPendingReferralAfterAuth(signedInUser?.displayName || undefined);
         triggerNotification('Successfully signed in! Syncing progress...');
       }
       if (onSuccess) {
@@ -148,6 +175,8 @@ export function LoginScreen({ onSuccess, onCancel, onViewLegal }: LoginScreenPro
     setLoading(true);
     try {
       await CloudStatsService.login();
+      const currentUser = CloudStatsService.getCurrentUser();
+      await applyPendingReferralAfterAuth(currentUser?.displayName || undefined);
       triggerNotification('Signed in with Google successfully!');
       if (onSuccess) {
         onSuccess();
@@ -179,6 +208,8 @@ export function LoginScreen({ onSuccess, onCancel, onViewLegal }: LoginScreenPro
     setLoading(true);
     try {
       await CloudStatsService.loginWithApple();
+      const currentUser = CloudStatsService.getCurrentUser();
+      await applyPendingReferralAfterAuth(currentUser?.displayName || undefined);
       triggerNotification('Signed in with Apple successfully!');
       if (onSuccess) {
         onSuccess();
@@ -594,7 +625,53 @@ export function LoginScreen({ onSuccess, onCancel, onViewLegal }: LoginScreenPro
                                 </div>
                               </div>
 
-                              {/* 18+ Adult Eligibility Confirmation */}
+                              {/* Optional Referral Code Input */}
+                              <div className="space-y-1.5">
+                                <label className="text-[10px] font-black uppercase tracking-widest text-text-muted flex items-center justify-between">
+                                  <span>Referral Code (Optional)</span>
+                                  <span className="text-emerald-500 font-bold normal-case tracking-normal">
+                                    Get 10% OFF Pro
+                                  </span>
+                                </label>
+                                <div className="relative">
+                                  <input
+                                    type="text"
+                                    placeholder="e.g. TB-8X92KM"
+                                    value={referralCodeInput}
+                                    onChange={(e) => handleReferralInputChange(e.target.value)}
+                                    className="w-full pl-11 pr-4 py-3 bg-input-bg border border-app-border/80 rounded-2xl text-xs sm:text-sm font-mono uppercase tracking-wider text-text-main outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 transition-all shadow-inner focus:bg-card-bg"
+                                    disabled={loading}
+                                  />
+                                  <Gift size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-emerald-500" />
+                                </div>
+                              </div>
+
+                              {/* Clear Data & Privacy Disclosure on Sign-Up */}
+                              <div className="p-3.5 bg-card-soft/40 border border-app-border/70 rounded-2xl text-left space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[10px] font-black uppercase tracking-widest text-text-main flex items-center gap-1.5">
+                                    <ShieldCheck size={13} className="text-accent shrink-0" />
+                                    <span>How We Protect &amp; Use Your Data</span>
+                                  </span>
+                                  <a
+                                    href="/privacy"
+                                    onClick={(e) => {
+                                      if (onViewLegal) {
+                                        e.preventDefault();
+                                        onViewLegal('privacy');
+                                      }
+                                    }}
+                                    className="text-[11px] font-bold text-accent underline hover:opacity-80 shrink-0 cursor-pointer"
+                                  >
+                                    Read Privacy Policy
+                                  </a>
+                                </div>
+                                <p className="text-[11px] text-text-muted leading-relaxed">
+                                  We collect your display name, email, learning progress, optional personal goals, and speech-to-text transcripts (no raw audio stored) strictly to run your account and personalize your lessons. Your data is isolated to your account—no other user can view or collect your data.
+                                </p>
+                              </div>
+
+                              {/* 18+ Adult Eligibility & Policy Consent */}
                               <div className="p-3.5 bg-card-soft/60 border border-app-border/80 rounded-2xl text-left">
                                 <label className="flex items-start gap-2.5 cursor-pointer select-none">
                                   <input
@@ -605,10 +682,33 @@ export function LoginScreen({ onSuccess, onCancel, onViewLegal }: LoginScreenPro
                                     required
                                   />
                                   <span className="text-[11px] text-text-main font-semibold leading-snug">
-                                    I confirm that I am at least 18 years of age and agree to the adult-only{' '}
-                                    <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-accent underline font-bold">Terms of Service</a>{' '}
+                                    I confirm that I am at least 18 years of age and agree to the{' '}
+                                    <a
+                                      href="/terms"
+                                      onClick={(e) => {
+                                        if (onViewLegal) {
+                                          e.preventDefault();
+                                          onViewLegal('terms');
+                                        }
+                                      }}
+                                      className="text-accent underline font-bold"
+                                    >
+                                      Terms of Service
+                                    </a>{' '}
                                     and{' '}
-                                    <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-accent underline font-bold">Privacy Policy</a>.
+                                    <a
+                                      href="/privacy"
+                                      onClick={(e) => {
+                                        if (onViewLegal) {
+                                          e.preventDefault();
+                                          onViewLegal('privacy');
+                                        }
+                                      }}
+                                      className="text-accent underline font-bold"
+                                    >
+                                      Privacy Policy
+                                    </a>
+                                    , including how my account and learning data are collected and used.
                                   </span>
                                 </label>
                               </div>
@@ -711,23 +811,34 @@ export function LoginScreen({ onSuccess, onCancel, onViewLegal }: LoginScreenPro
 
                 {/* Legal compliance disclosure */}
                 <div className="pt-3 border-t border-app-border/40 text-center">
-                  <p className="text-[10px] text-text-muted leading-relaxed">
+                  <p className="text-[11px] text-text-muted leading-relaxed">
                     By signing in or creating an account, you agree to our{' '}
-                    <button
-                      type="button"
-                      onClick={() => onViewLegal ? onViewLegal('terms') : (window.location.href = '/terms')}
-                      className="underline hover:text-accent font-semibold transition-colors cursor-pointer"
+                    <a
+                      href="/terms"
+                      onClick={(e) => {
+                        if (onViewLegal) {
+                          e.preventDefault();
+                          onViewLegal('terms');
+                        }
+                      }}
+                      className="underline text-text-main hover:text-accent font-semibold transition-colors cursor-pointer"
                     >
                       Terms of Use
-                    </button>{' '}
+                    </a>{' '}
                     and{' '}
-                    <button
-                      type="button"
-                      onClick={() => onViewLegal ? onViewLegal('privacy') : (window.location.href = '/privacy')}
-                      className="underline hover:text-accent font-semibold transition-colors cursor-pointer"
+                    <a
+                      href="/privacy"
+                      onClick={(e) => {
+                        if (onViewLegal) {
+                          e.preventDefault();
+                          onViewLegal('privacy');
+                        }
+                      }}
+                      className="underline text-accent hover:opacity-80 font-bold transition-colors cursor-pointer"
                     >
                       Privacy Policy
-                    </button>.
+                    </a>
+                    , which details what data we collect, how we use it, and how your account stays strictly private.
                   </p>
                 </div>
               </>
@@ -751,6 +862,31 @@ export function LoginScreen({ onSuccess, onCancel, onViewLegal }: LoginScreenPro
           )}
         </div>
       </motion.div>
+
+      <div className="w-full max-w-4xl mt-10 relative z-10">
+        <PublicTrustFooter
+          onNavigate={
+            onNavigatePublic ||
+            ((target) => {
+              if ((target === 'terms' || target === 'privacy') && onViewLegal) {
+                onViewLegal(target);
+              } else if (typeof window !== 'undefined') {
+                const pathMap: Record<PublicNavTarget, string> = {
+                  app: '/',
+                  landing: '/landing',
+                  about: '/about',
+                  contact: '/contact',
+                  terms: '/terms',
+                  privacy: '/privacy',
+                  'delete-account': '/delete-account',
+                };
+                window.location.href = pathMap[target] || '/';
+              }
+            })
+          }
+          compact
+        />
+      </div>
 
       {/* Floating success feedback helper */}
       <AnimatePresence>

@@ -7,13 +7,16 @@ import {
   Copy, Check, TrendingUp, BarChart3, PieChart as PieChartIcon,
   ShieldAlert, Award, ArrowUpRight, Zap, Ban, CheckCircle,
   Activity, UserCheck, UserX, Info,
-  LifeBuoy, Send, MessageSquare, Tag, FileText
+  LifeBuoy, Send, MessageSquare, Tag, FileText, Megaphone, GitBranch
 } from 'lucide-react';
 import { 
   AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, 
   ResponsiveContainer, PieChart, Pie, Cell, Legend 
 } from 'recharts';
 import { CloudStatsService } from '../services/CloudStatsService';
+import { AdminBroadcastPanel } from './admin/AdminBroadcastPanel';
+import { AdminReferralTreePanel } from './admin/AdminReferralTreePanel';
+import { AdminSupportSafetyPanel } from './admin/AdminSupportSafetyPanel';
 
 export interface ComplaintTicketAdmin {
   id: string;
@@ -91,8 +94,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     action: 'authorize' | 'cancel';
   } | null>(null);
 
-  // Admin Mode Tabs: Users vs Complaints
-  const [activeAdminTab, setActiveAdminTab] = useState<'users' | 'complaints'>('users');
+  // Admin Mode Tabs: Users vs Complaints vs Messages & Broadcasts vs Referral Tree vs Support AI Safety
+  const [activeAdminTab, setActiveAdminTab] = useState<'users' | 'complaints' | 'broadcasts' | 'referral_tree' | 'support_safety'>('users');
+  const [messageTargetUser, setMessageTargetUser] = useState<UserRecord | null>(null);
   const [complaints, setComplaints] = useState<ComplaintTicketAdmin[]>([]);
   const [loadingComplaints, setLoadingComplaints] = useState<boolean>(false);
   const [complaintSearch, setComplaintSearch] = useState<string>('');
@@ -462,8 +466,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Admin Section Tabs: Users & Subscriptions vs Complaints & Support */}
-      <div className="flex items-center gap-3 border-b border-app-border/60 pb-3">
+      {/* Admin Section Tabs: Users, Complaints, and Messages & Broadcasts */}
+      <div className="flex flex-wrap items-center gap-3 border-b border-app-border/60 pb-3">
         <button
           onClick={() => setActiveAdminTab('users')}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
@@ -489,6 +493,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         >
           <LifeBuoy size={15} />
           <span>Complaints & Support Tickets {complaints.length > 0 ? `(${complaints.length})` : ''}</span>
+        </button>
+
+        <button
+          onClick={() => setActiveAdminTab('broadcasts')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+            activeAdminTab === 'broadcasts'
+              ? 'bg-accent text-white shadow-md'
+              : 'bg-card-bg hover:bg-card-soft text-text-muted hover:text-text-main border border-app-border'
+          }`}
+        >
+          <Megaphone size={15} />
+          <span>Messages & Broadcasts</span>
+        </button>
+
+        <button
+          onClick={() => setActiveAdminTab('referral_tree')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+            activeAdminTab === 'referral_tree'
+              ? 'bg-accent text-white shadow-md'
+              : 'bg-card-bg hover:bg-card-soft text-text-muted hover:text-text-main border border-app-border'
+          }`}
+        >
+          <GitBranch size={15} />
+          <span>Referral Tree &amp; Ledger</span>
+        </button>
+
+        <button
+          onClick={() => setActiveAdminTab('support_safety')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+            activeAdminTab === 'support_safety'
+              ? 'bg-red-500 text-white shadow-md'
+              : 'bg-card-bg hover:bg-card-soft text-text-muted hover:text-text-main border border-app-border'
+          }`}
+        >
+          <ShieldAlert size={15} />
+          <span>Support AI &amp; Safety</span>
         </button>
       </div>
 
@@ -932,6 +972,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           )}
 
                           <button
+                            onClick={() => {
+                              setMessageTargetUser(u);
+                              setActiveAdminTab('broadcasts');
+                            }}
+                            className="p-1.5 bg-card-bg hover:bg-accent/15 text-text-muted hover:text-accent border border-app-border hover:border-accent/40 rounded-lg transition-all cursor-pointer"
+                            title={`Send direct message to ${u.email || u.uid}`}
+                          >
+                            <Send size={13} />
+                          </button>
+
+                          <button
                             onClick={() => setSelectedUser(u)}
                             className="p-1.5 bg-card-bg hover:bg-card-soft text-text-muted hover:text-text-main border border-app-border rounded-lg transition-all cursor-pointer"
                             title="Inspect User Details"
@@ -1135,6 +1186,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
+      {/* ADMIN MESSAGES & BROADCASTS VIEW */}
+      {activeAdminTab === 'broadcasts' && (
+        <AdminBroadcastPanel
+          users={users}
+          preselectedUser={messageTargetUser}
+          onClearPreselectedUser={() => setMessageTargetUser(null)}
+          onToast={showToast}
+          onError={setErrorMsg}
+        />
+      )}
+
+      {/* REFERRAL GENEALOGY TREE & LIFECYCLE AUDIT LEDGER */}
+      {activeAdminTab === 'referral_tree' && (
+        <AdminReferralTreePanel
+          onToast={showToast}
+          onError={setErrorMsg}
+        />
+      )}
+
+      {/* SUPPORT AI CHATBOT SAFETY, 3-STRIKE ALERTS & 6-MONTH ENCRYPTED ARCHIVES */}
+      {activeAdminTab === 'support_safety' && (
+        <AdminSupportSafetyPanel
+          onToast={showToast}
+          onError={setErrorMsg}
+        />
+      )}
+
       {/* Detailed User Inspection Modal */}
       <AnimatePresence>
         {selectedUser && (
@@ -1266,7 +1344,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {/* Footer */}
-              <div className="p-4 bg-card-soft/60 border-t border-app-border/60 text-right">
+              <div className="p-4 bg-card-soft/60 border-t border-app-border/60 flex items-center justify-between gap-3">
+                <button
+                  onClick={() => {
+                    const target = selectedUser;
+                    setSelectedUser(null);
+                    setMessageTargetUser(target);
+                    setActiveAdminTab('broadcasts');
+                  }}
+                  className="px-4 py-2 bg-accent hover:bg-accent-hover text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-sm inline-flex items-center gap-1.5"
+                >
+                  <Send size={13} />
+                  <span>Send Message & Attachment</span>
+                </button>
                 <button
                   onClick={() => setSelectedUser(null)}
                   className="px-5 py-2 bg-card-bg border border-app-border hover:bg-card-soft text-text-main rounded-xl text-xs font-bold transition-all cursor-pointer shadow-sm"

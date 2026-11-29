@@ -1,26 +1,33 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
+    // Global Safety Net: Default-deny catch-all across all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
     function isSignedIn() {
       return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token != null &&
+        request.auth.token.email is string &&
+        request.auth.token.email_verified == true;
     }
 
     function isAdmin() {
       return isSignedIn() && (
         request.auth.uid == 'jruhO3mtqrcBDUxJ2CuPJhs2clf1' ||
-        (request.auth.token != null && (request.auth.token.email == 'sreeraghk@gmail.com' || request.auth.token.email.lower() == 'sreeraghk@gmail.com'))
+        (isVerifiedEmail() && request.auth.token.email.lower() == 'sreeraghk@gmail.com')
       );
     }
 
-    // Universal Admin full access rule across all Firestore paths
-    match /{document=**} {
-      allow read, write: if isAdmin();
-    }
-
-    // Path variable verification ID patterns
+    // Path variable verification ID pattern (prevents ID poisoning)
     function isValidId(id) {
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_:\\-\\+\\.\\s]+$');
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_:\\-\\+\\.\\s]+$');
     }
 
     // OTP Token requests — strictly server-only (Admin SDK bypasses rules). Never client-readable or client-writable.
@@ -28,35 +35,36 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Developer whitelist system for free access and token caps
+    // Developer whitelist system for free access and token caps — strictly verified email owner or Admin
     match /dev_whitelisted_users/{email} {
-      allow get: if isSignedIn() && (
-        request.auth.token.email.lower() == email.lower() || 
-        isAdmin()
+      allow get: if isAdmin() || (
+        isVerifiedEmail() &&
+        request.auth.token.email.lower() == email.lower()
       );
-      
+      allow list: if isAdmin();
       allow create, delete: if isAdmin();
       allow update: if isAdmin() || (
-        isSignedIn() &&
+        isVerifiedEmail() &&
         request.auth.token.email.lower() == email.lower() &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tokenUsed', 'updatedAt']) &&
         request.resource.data.tokenUsed is int &&
         request.resource.data.tokenUsed >= resource.data.tokenUsed
       );
-      allow list: if isAdmin();
     }
 
-    // Hardware verification system to block multiple free trials
+    // Hardware verification system to block multiple free trials — zero cross-user visibility
     match /used_device_trials/{deviceId} {
       allow get: if isAdmin() || (
         isSignedIn() &&
         isValidId(deviceId) &&
-        (resource == null || resource.data.userId == request.auth.uid || resource.data.userId == 'anonymous')
+        (resource == null || resource.data.userId == request.auth.uid)
       );
       allow list: if isAdmin();
       allow create: if isAdmin() || (
         isSignedIn() &&
         isValidId(deviceId) &&
+        request.resource.data.keys().hasAll(['deviceId', 'userId', 'activatedAt', 'expiresAt', 'userEmail', 'platform']) &&
+        request.resource.data.keys().hasOnly(['deviceId', 'userId', 'activatedAt', 'expiresAt', 'userEmail', 'platform']) &&
         request.resource.data.deviceId == deviceId &&
         request.resource.data.userId == request.auth.uid &&
         request.resource.data.activatedAt is int &&
@@ -64,22 +72,14 @@ service cloud.firestore {
         request.resource.data.expiresAt > request.resource.data.activatedAt &&
         request.resource.data.expiresAt <= request.resource.data.activatedAt + 1209660000 &&
         request.resource.data.userEmail is string &&
-        request.resource.data.platform is string
+        request.resource.data.userEmail.size() <= 254 &&
+        request.resource.data.platform is string &&
+        request.resource.data.platform.size() <= 32
       );
-      // Allow binding an existing 'anonymous' device trial once to the signed-in user without altering dates
-      allow update: if isAdmin() || (
-        isSignedIn() &&
-        isValidId(deviceId) &&
-        resource.data.userId == 'anonymous' &&
-        request.resource.data.userId == request.auth.uid &&
-        request.resource.data.deviceId == resource.data.deviceId &&
-        request.resource.data.activatedAt == resource.data.activatedAt &&
-        request.resource.data.expiresAt == resource.data.expiresAt
-      );
-      allow delete: if isAdmin();
+      allow update, delete: if isAdmin();
     }
 
-    // User collection path - Regular users locked down strictly to their own UID
+    // User collection path — Regular users strictly locked down to their own UID (NO cross-user get or list!)
     // MEASURE 1: Server-Only Entitlement Writes. Client writes cannot alter subscription/entitlement fields.
     match /users/{userId} {
       function isOwner() {
@@ -91,9 +91,11 @@ service cloud.firestore {
         return request.resource.data.keys().hasAny([
           'subscription', 'subscriptionStatus', 'subscriptionPlatform',
           'isPro', 'isProMember', 'isAdmin', 'plan', 'tokens', 'role', 'isDev',
-          'devWhitelisted', 'billing', 'dodoCustomerId', 'dodoSubscriptionId',
+          'devWhitelisted', 'billing', 'customerId', 'dodoCustomerId', 'dodoSubscriptionId',
           'stripeCustomerId', 'revenueCatAppUserId', 'entitlement', 'entitlements',
-          'paymentStatus', 'tier', 'proExpiresAt', 'proSince', 'lastPaymentAt'
+          'paymentStatus', 'tier', 'proExpiresAt', 'proSince', 'lastPaymentAt',
+          'referral_code', 'referred_by_user_id', 'parent_referral_code', 'base_discount_pct',
+          'payment_instrument_hash', 'normalized_email'
         ]);
       }
 
@@ -101,44 +103,49 @@ service cloud.firestore {
         return request.resource.data.diff(resource.data).affectedKeys().hasAny([
           'subscription', 'subscriptionStatus', 'subscriptionPlatform',
           'isPro', 'isProMember', 'isAdmin', 'plan', 'tokens', 'role', 'isDev',
-          'devWhitelisted', 'billing', 'dodoCustomerId', 'dodoSubscriptionId',
+          'devWhitelisted', 'billing', 'customerId', 'dodoCustomerId', 'dodoSubscriptionId',
           'stripeCustomerId', 'revenueCatAppUserId', 'entitlement', 'entitlements',
-          'paymentStatus', 'tier', 'proExpiresAt', 'proSince', 'lastPaymentAt'
+          'paymentStatus', 'tier', 'proExpiresAt', 'proSince', 'lastPaymentAt',
+          'referral_code', 'referred_by_user_id', 'parent_referral_code', 'base_discount_pct',
+          'payment_instrument_hash', 'normalized_email'
         ]);
       }
 
-      allow get, list, read: if isOwner() || isAdmin();
-      
+      // Owner can ONLY read their own single document; listing /users is strictly Admin-only
+      allow get: if (isOwner() && isValidId(userId)) || isAdmin();
+      allow list: if isAdmin();
+
       // On creation, client cannot set pro/paid state, subscription metadata, or privileged roles
-      allow create: if (isOwner() && !hasRestrictedCreateKeys()) || isAdmin();
+      allow create: if (isOwner() && isValidId(userId) && !hasRestrictedCreateKeys()) || isAdmin();
 
       // On update, client is forbidden from altering entitlement or subscription keys
-      allow update: if (isOwner() && !touchesRestrictedKeys()) || isAdmin();
+      allow update: if (isOwner() && isValidId(userId) && !touchesRestrictedKeys()) || isAdmin();
       allow delete: if isAdmin();
 
-      // Subscription subcollections - strictly SERVER / ADMIN WRITE ONLY. Clients can only READ their subscription status.
-      // NOTE: Do NOT add a wildcard /{allChildren=**} allow-write rule under /users/{userId}, as Firestore OR-combines
-      // overlapping rules and a wildcard rule would bypass this admin-only write boundary.
+      // Subscription subcollections — strictly SERVER / ADMIN WRITE ONLY. Clients can only READ their own subscription status.
       match /settings/subscription {
-        allow read: if isOwner() || isAdmin();
-        allow write: if isAdmin();
+        allow get: if isOwner() || isAdmin();
+        allow list, write: if isAdmin();
       }
 
       match /subscriptions/{subId} {
-        allow read: if isOwner() || isAdmin();
+        allow get: if (isOwner() && isValidId(subId)) || isAdmin();
+        allow list: if isOwner() || isAdmin();
         allow write: if isAdmin();
       }
 
       // User profile settings (learning goals, level, target language)
       match /settings/profile {
-        allow read: if isOwner() || isAdmin();
+        allow get: if isOwner() || isAdmin();
+        allow list: if isAdmin();
         allow create, update: if isOwner() || isAdmin();
         allow delete: if isAdmin();
       }
 
       // User voice speed and auto-mic delay preferences
       match /settings/preferences {
-        allow read: if isOwner() || isAdmin();
+        allow get: if isOwner() || isAdmin();
+        allow list: if isAdmin();
         allow create, update: if (
           isOwner() &&
           request.resource.data.keys().hasAll(['speed', 'autoMicOnDelay', 'updatedAt']) &&
@@ -154,36 +161,175 @@ service cloud.firestore {
         allow delete: if isAdmin();
       }
 
-      // User learning progress & fluency stats
+      // Single-device active session tracking — Owner-only
+      match /session/{sessionId} {
+        allow get: if (isOwner() && isValidId(sessionId)) || isAdmin();
+        allow list: if isAdmin();
+        allow create, update: if (isOwner() && isValidId(sessionId)) || isAdmin();
+        allow delete: if isAdmin();
+      }
+
+      // User learning progress & fluency stats — Owner-only
       match /stats/{statId} {
-        allow read: if isOwner() || isAdmin();
+        allow get: if (isOwner() && isValidId(statId)) || isAdmin();
+        allow list: if isOwner() || isAdmin();
         allow create, update: if (isOwner() && isValidId(statId)) || isAdmin();
         allow delete: if isAdmin();
       }
 
-      // User uploaded files metadata
+      // User uploaded files metadata — Owner-only
       match /files/{fileId} {
-        allow read: if isOwner() || isAdmin();
+        allow get: if (isOwner() && isValidId(fileId)) || isAdmin();
+        allow list: if isOwner() || isAdmin();
         allow create, update, delete: if (isOwner() && isValidId(fileId)) || isAdmin();
       }
     }
 
-    // Global files collection
+    // Top-level Personal Learning Goals — Strict Owner-only get/create/update; Admin-only list/delete
+    function isValidPersonalLearningGoal(data, userId) {
+      return data.keys().hasAll(['userId', 'goals', 'priority', 'personalizationWeight', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'email', 'displayName', 'goals', 'aiAssessment', 'priority', 'personalizationWeight', 'updatedAt']) &&
+        data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.userId == userId &&
+        data.goals is string &&
+        data.goals.size() <= 1500 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 254)) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+        (!('aiAssessment' in data) || (data.aiAssessment is string && data.aiAssessment.size() <= 1500)) &&
+        data.priority == 'top' &&
+        data.personalizationWeight is number &&
+        data.personalizationWeight == 0.4 &&
+        data.updatedAt is number;
+    }
+
+    match /personal_learning_goals/{userId} {
+      allow get: if (isSignedIn() && isValidId(userId) && request.auth.uid == userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if (
+        isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidPersonalLearningGoal(request.resource.data, userId)
+      ) || isAdmin();
+      allow update: if (
+        isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidPersonalLearningGoal(request.resource.data, userId) &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'email', 'displayName', 'goals', 'aiAssessment', 'priority', 'personalizationWeight', 'updatedAt'
+        ])
+      ) || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Global files collection — Strict owner-only read, create, update (immutable userId), and delete
     match /files/{fileId} {
-      allow get, list, read: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
-      allow create, update, delete: if (isSignedIn() && request.resource.data.userId == request.auth.uid) || isAdmin();
+      allow get: if (isSignedIn() && isValidId(fileId) && resource.data.userId == request.auth.uid) || isAdmin();
+      allow list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow create: if (isSignedIn() && isValidId(fileId) && request.resource.data.userId == request.auth.uid) || isAdmin();
+      allow update: if (
+        isSignedIn() &&
+        isValidId(fileId) &&
+        resource.data.userId == request.auth.uid &&
+        request.resource.data.userId == request.auth.uid
+      ) || isAdmin();
+      allow delete: if (isSignedIn() && isValidId(fileId) && resource.data.userId == request.auth.uid) || isAdmin();
     }
 
-    // Payment Audit & GST Compliance Logs - Server / Admin Write Only
+    // Payment Audit & GST Compliance Logs — Strictly Server/Admin Only
     match /payment_audit_logs/{logId} {
-      allow read: if isAdmin();
-      allow write: if isAdmin();
+      allow read, write: if isAdmin();
     }
 
-    // Customer Complaints & Support Tickets — User Read-Own; Writes Routed Through Authenticated Server API
+    // Customer Complaints & Support Tickets — Owner Read-Own; Writes Routed Through Authenticated Server API
     match /complaints/{ticketId} {
-      allow get, list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
+      allow get: if (isSignedIn() && isValidId(ticketId) && resource.data.userId == request.auth.uid) || isAdmin();
+      allow list: if (isSignedIn() && resource.data.userId == request.auth.uid) || isAdmin();
       allow create, update, delete: if isAdmin();
+    }
+
+    // Referral Codes Index — Strictly Server/Admin Only (prevents enumeration or code hijacking)
+    match /referral_codes/{code} {
+      allow read, write: if isAdmin();
+    }
+
+    // Referrals — Strictly Server/Admin Only (client reads strictly anonymized counts via /api/referrals/summary)
+    match /referrals/{referredUserId} {
+      allow read, write: if isAdmin();
+    }
+
+    // User Billing State (next-cycle discount & tax breakdown) — Owner Single-Doc Read-Only; Server/Admin Write Only
+    match /user_billing_state/{userId} {
+      allow get: if (isSignedIn() && isValidId(userId) && request.auth.uid == userId) || isAdmin();
+      allow list, create, update, delete: if isAdmin();
+    }
+
+    // Discount Audit Logs — Owner Read-Own; Server/Admin Write Only
+    match /discount_audit_logs/{logId} {
+      allow get: if (isSignedIn() && isValidId(logId) && resource.data.user_id == request.auth.uid) || isAdmin();
+      allow list: if (isSignedIn() && resource.data.user_id == request.auth.uid) || isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Line-Item Billing Invoices — Owner Read-Own; Server/Admin Write Only
+    match /billing_invoices/{invoiceId} {
+      allow get: if (isSignedIn() && isValidId(invoiceId) && resource.data.user_id == request.auth.uid) || isAdmin();
+      allow list: if (isSignedIn() && resource.data.user_id == request.auth.uid) || isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Unified In-App Notifications — Owner Read-Own; Server/Admin Write Only
+    match /notifications/{notificationId} {
+      allow get: if (isSignedIn() && isValidId(notificationId) && resource.data.user_id == request.auth.uid) || isAdmin();
+      allow list: if (isSignedIn() && resource.data.user_id == request.auth.uid) || isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Webhook Idempotency Registry — Strictly Server/Admin Only
+    match /webhook_events/{eventId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Admin Broadcasts & Attachment Metadata — Strictly Server/Admin Only
+    match /admin_broadcasts/{broadcastId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /admin_attachments/{attachmentId} {
+      allow read, write: if isAdmin();
+    }
+
+    // User Push Device Tokens (FCM / Mobile OS Alerts) — Owner Single-Doc Only; Admin-only list
+    match /user_push_tokens/{userId} {
+      allow get, create, update, delete: if (isSignedIn() && isValidId(userId) && request.auth.uid == userId) || isAdmin();
+      allow list: if isAdmin();
+    }
+
+    // Referral Genealogy Tree Nodes & Immutable Payment Lifecycle Audit Ledger — Strictly Server/Admin Only
+    match /referral_tree_nodes/{userId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /referral_tree_events/{eventId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Encrypted & Compressed 6-Month AI Support Chat Archives — Strictly Server/Admin Only
+    match /support_chat_archives/{sessionId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Per-User Support Chatbot Improper Usage Strike Ledger — Strictly Server/Admin Only
+    match /support_user_moderation/{userId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Escalated Support Chatbot Misuse Incidents (3+ Strikes) — Strictly Server/Admin Only
+    match /support_abuse_incidents/{incidentId} {
+      allow read, write: if isAdmin();
     }
   }
 }

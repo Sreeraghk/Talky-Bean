@@ -10,6 +10,18 @@ import { getFirestore as getAdminFirestore, Firestore as AdminFirestore, FieldVa
 import { getAuth as getAdminAuth, Auth as AdminAuth } from "firebase-admin/auth";
 import { getStorage as getAdminStorage } from "firebase-admin/storage";
 import rateLimit from "express-rate-limit";
+import { GeminiContextCacheManager } from "./server/reading/contextCacheManager";
+import { TempReadingModuleStore } from "./server/reading/tempModuleStore";
+import { ReadingModuleJobRunner } from "./server/reading/readingJobRunner";
+import { RealtimeEventHub } from "./server/referrals/realtimeHub";
+import { ReferralBillingEngine } from "./server/referrals/referralService";
+import { getPlanBaseAmountInr } from "./server/referrals/billingMath";
+import { AdminBroadcastService } from "./server/notifications/adminBroadcastService";
+import { SupportChatbotService } from "./server/support/supportChatService";
+import { BUSINESS_INFO, getPublicContactEmail } from "./src/config/businessInfo";
+import { ROUTE_SEO_MAP, resolveSeoRouteFromPath } from "./src/utils/seo";
+import { SUPPORTED_LANGUAGES } from "./src/config/languages";
+import { TERMS_AND_CONDITIONS, PRIVACY_POLICY } from "./src/data/legalDocuments";
 
 // Initialize Firebase Admin SDK for Cloud Run / Server-side Firestore provisioning and ID-token verification
 let adminDb: AdminFirestore | null = null;
@@ -197,7 +209,7 @@ async function startServer() {
 
   // Middleware to parse JSON payloads and capture raw body for HMAC signature verification
   app.use(express.json({
-    limit: "5mb",
+    limit: "10mb",
     verify: (req: any, _res, buf) => {
       req.rawBody = buf.toString("utf-8");
     }
@@ -227,7 +239,7 @@ async function startServer() {
   }, 300000);
 
   // Helper to cryptographically verify Firebase ID token using Firebase Admin SDK
-  async function verifyAuthUser(req: express.Request): Promise<{ uid: string; email?: string } | null> {
+  async function verifyAuthUser(req: express.Request): Promise<{ uid: string; email?: string; emailVerified?: boolean } | null> {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
     const token = authHeader.substring(7).trim();
@@ -243,7 +255,8 @@ async function startServer() {
       const decoded = await adminAuth.verifyIdToken(token);
       return {
         uid: decoded.uid,
-        email: decoded.email
+        email: decoded.email,
+        emailVerified: decoded.email_verified === true
       };
     } catch (err: any) {
       console.warn("[Firebase Admin Auth]: Token verification failed:", err?.message || err);
@@ -252,11 +265,14 @@ async function startServer() {
   }
 
   // Server-authoritative Administrator Verification Helper
-  function isServerAdmin(authUser: { uid: string; email?: string } | null): boolean {
+  function isServerAdmin(authUser: { uid: string; email?: string; emailVerified?: boolean } | null): boolean {
     if (!authUser) return false;
     const adminUid = process.env.ADMIN_UID || 'jruhO3mtqrcBDUxJ2CuPJhs2clf1';
     const adminEmail = (process.env.ADMIN_EMAIL || 'sreeraghk@gmail.com').toLowerCase();
-    return authUser.uid === adminUid || (!!authUser.email && authUser.email.toLowerCase() === adminEmail);
+    return (
+      authUser.uid === adminUid ||
+      (authUser.emailVerified === true && !!authUser.email && authUser.email.toLowerCase() === adminEmail)
+    );
   }
 
   // Adult (18+) Eligibility Verification Cache & Helper
@@ -357,6 +373,553 @@ async function startServer() {
     res.json({ status: "ok" });
   });
 
+  // Initialize Real-Time SSE Hub & ACID Referral / Dynamic Discount / Billing Engine
+  const realtimeEventHub = new RealtimeEventHub();
+  const referralBillingEngine = new ReferralBillingEngine({
+    adminDb,
+    realtimeHub: realtimeEventHub
+  });
+  const adminBroadcastService = new AdminBroadcastService({
+    adminDb,
+    referralEngine: referralBillingEngine
+  });
+  const supportChatbotService = new SupportChatbotService({
+    adminDb,
+    getAiClient,
+    referralEngine: referralBillingEngine
+  });
+
+  // =========================================================================
+  // REFERRAL, DYNAMIC DISCOUNT, NOTIFICATIONS & REAL-TIME SSE ENDPOINTS
+  // =========================================================================
+
+  // 1. Get authenticated user's referral code, live billing breakdown, referrals & audit logs
+  app.get("/api/referrals/summary", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+      const deviceFingerprint = typeof req.headers["x-device-fingerprint"] === "string"
+        ? req.headers["x-device-fingerprint"]
+        : undefined;
+      const summary = await referralBillingEngine.getSummary({
+        userId: authUser.uid,
+        email: authUser.email,
+        deviceFingerprint
+      });
+      return res.status(200).json(summary);
+    } catch (err: any) {
+      console.error("[Referrals Summary Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to load referral and billing summary." });
+    }
+  });
+
+  // 2. Bind referral code (via /r/<code> deep link or checkout coupon input) with anti-abuse checks
+  app.post("/api/referrals/bind", strictAuthWriteLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+
+      const { referralCode, source, deviceFingerprint, displayName } = req.body || {};
+      const attributionSource = source === "CHECKOUT_CODE" ? "CHECKOUT_CODE" : "DEEP_LINK";
+      const headerDeviceFp = typeof req.headers["x-device-fingerprint"] === "string"
+        ? req.headers["x-device-fingerprint"]
+        : undefined;
+
+      const result = await referralBillingEngine.bindReferral({
+        referredUserId: authUser.uid,
+        referredEmail: authUser.email,
+        referredDisplayName: typeof displayName === "string" ? displayName : undefined,
+        referralCode,
+        deviceFingerprint: typeof deviceFingerprint === "string" ? deviceFingerprint : headerDeviceFp,
+        source: attributionSource
+      });
+
+      return res.status(200).json({
+        success: true,
+        referral: {
+          id: result.referral.id,
+          status: result.referral.status,
+          discount_contribution_pct: result.referral.discount_contribution_pct,
+          attribution_source: result.referral.attribution_source,
+          created_at: result.referral.created_at
+        },
+        billingState: result.referredBillingState,
+        message: "Referral code linked! Your 10% welcome discount is ready for checkout."
+      });
+    } catch (err: any) {
+      const status = typeof err?.statusCode === "number" ? err.statusCode : 400;
+      return res.status(status).json({
+        error: err?.message || "Unable to apply referral code.",
+        code: err?.code || "REFERRAL_BIND_FAILED"
+      });
+    }
+  });
+
+  // 3. Preview checkout line-item pricing (Base, Referral Discount, Gross GST, Net Payable)
+  app.post("/api/referrals/preview-checkout", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+
+      const { planId, referralCode, deviceFingerprint } = req.body || {};
+      const validPlan = planId === "pro_yearly" ? "pro_yearly" : "pro_monthly";
+      const headerDeviceFp = typeof req.headers["x-device-fingerprint"] === "string"
+        ? req.headers["x-device-fingerprint"]
+        : undefined;
+
+      const preview = await referralBillingEngine.previewCheckout({
+        userId: authUser.uid,
+        email: authUser.email,
+        planId: validPlan,
+        referralCode: typeof referralCode === "string" ? referralCode : undefined,
+        deviceFingerprint: typeof deviceFingerprint === "string" ? deviceFingerprint : headerDeviceFp
+      });
+
+      return res.status(200).json(preview);
+    } catch (err: any) {
+      console.error("[Checkout Preview Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to calculate billing preview." });
+    }
+  });
+
+  // 4. Unified Notifications Inbox (Settings -> Notifications)
+  app.get("/api/notifications", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+
+      const rawCategory = typeof req.query.category === "string" ? req.query.category.toUpperCase() : undefined;
+      const validCategory =
+        rawCategory === "REFERRAL" ||
+        rawCategory === "PAYMENT" ||
+        rawCategory === "SUPPORT" ||
+        rawCategory === "ADMIN"
+          ? rawCategory
+          : undefined;
+
+      const data = await referralBillingEngine.getUserNotifications(authUser.uid, validCategory);
+      return res.status(200).json(data);
+    } catch (err: any) {
+      console.error("[Notifications Fetch Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to load notifications." });
+    }
+  });
+
+  // 5. Mark notifications as read
+  app.post("/api/notifications/mark-read", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+
+      const { notificationIds } = req.body || {};
+      const sanitizedIds = Array.isArray(notificationIds)
+        ? notificationIds.filter((id): id is string => typeof id === "string" && id.length <= 128).slice(0, 100)
+        : undefined;
+
+      const result = await referralBillingEngine.markNotificationsRead(authUser.uid, sanitizedIds);
+      return res.status(200).json({ success: true, ...result });
+    } catch (err: any) {
+      console.error("[Notifications Mark Read Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to mark notifications as read." });
+    }
+  });
+
+  // 5b. Register mobile/web FCM push device token for OS phone notifications
+  app.post("/api/notifications/device-token", strictAuthWriteLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+      const { token, platform } = req.body || {};
+      await adminBroadcastService.registerDeviceToken({
+        userId: authUser.uid,
+        token: typeof token === "string" ? token : "",
+        platform: typeof platform === "string" ? platform : "web"
+      });
+      return res.status(200).json({ success: true });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || "Failed to register push device token." });
+    }
+  });
+
+  // 5c. Authenticated attachment preview/download for Admin Broadcast notifications
+  app.get("/api/notifications/attachments/:attachmentId", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+
+      const fileInfo = await adminBroadcastService.getAuthorizedAttachmentFile({
+        attachmentId: req.params.attachmentId,
+        requesterUid: authUser.uid,
+        isAdmin: isServerAdmin(authUser)
+      });
+
+      if (!fileInfo) {
+        return res.status(404).json({ error: "Attachment not found." });
+      }
+
+      const isSafeInlineImage = fileInfo.mimeType.startsWith("image/");
+      const disposition = isSafeInlineImage ? "inline" : "attachment";
+      const safeHeaderFilename = fileInfo.filename.replace(/["\\\r\n]/g, "_");
+
+      res.setHeader("Content-Type", fileInfo.mimeType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.setHeader("Content-Disposition", `${disposition}; filename="${safeHeaderFilename}"`);
+      return res.sendFile(fileInfo.filePath);
+    } catch (err: any) {
+      const status = typeof err?.statusCode === "number" ? err.statusCode : 500;
+      return res.status(status).json({ error: err?.message || "Failed to retrieve attachment." });
+    }
+  });
+
+  // 5d. Admin Broadcast History & Audience Counts (Admin Only)
+  app.get("/api/admin/messages", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!isServerAdmin(authUser)) {
+        return res.status(403).json({ error: "Forbidden: Administrator privileges required." });
+      }
+      const data = await adminBroadcastService.listBroadcasts();
+      return res.status(200).json({ success: true, ...data });
+    } catch (err: any) {
+      console.error("[Admin List Broadcasts Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to load broadcast history." });
+    }
+  });
+
+  // 5e. Admin Send Targeted Message + Attachments (Preferred User / Trial Users / Pro Users / All Users)
+  app.post("/api/admin/messages/send", strictAuthWriteLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!isServerAdmin(authUser)) {
+        return res.status(403).json({ error: "Forbidden: Administrator privileges required." });
+      }
+
+      const { audience, targetUserIds, title, message, attachments } = req.body || {};
+      const broadcast = await adminBroadcastService.sendBroadcast({
+        senderEmail: authUser?.email || "admin",
+        audience,
+        targetUserIds,
+        title,
+        message,
+        attachments
+      });
+
+      return res.status(200).json({
+        success: true,
+        broadcast
+      });
+    } catch (err: any) {
+      console.error("[Admin Send Broadcast Error]:", err?.message || err);
+      return res.status(400).json({
+        error: err?.message || "Failed to deliver admin broadcast."
+      });
+    }
+  });
+
+  // 5f. Idempotent Registration Lifecycle Sync (tracks customerId + referral code + USER_REGISTERED in tree)
+  app.post("/api/user/sync-registration", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+      const { displayName, deviceFingerprint } = req.body || {};
+      const headerDeviceFp = typeof req.headers["x-device-fingerprint"] === "string"
+        ? req.headers["x-device-fingerprint"]
+        : undefined;
+
+      const ensured = await referralBillingEngine.ensureUserReferralProfile({
+        userId: authUser.uid,
+        email: authUser.email,
+        displayName: typeof displayName === "string" ? displayName.slice(0, 80) : undefined,
+        deviceFingerprint: typeof deviceFingerprint === "string" ? deviceFingerprint : headerDeviceFp
+      });
+
+      return res.status(200).json({
+        success: true,
+        customerId: ensured.user.customer_id,
+        referralCode: ensured.user.referral_code
+      });
+    } catch (err: any) {
+      console.error("[User Sync Registration Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to sync user registration ledger." });
+    }
+  });
+
+  // 5g. Authenticated In-App Subscription Cancellation (tracks SUBSCRIPTION_CANCELED & adjusts parent discount)
+  app.post("/api/payments/cancel-subscription", strictAuthWriteLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+      const { platform, reason } = req.body || {};
+      const billingProvider =
+        platform === "apple_store"
+          ? "APPLE_IAP"
+          : platform === "google_play"
+          ? "GOOGLE_PLAY"
+          : "DODO";
+
+      const outcome = await referralBillingEngine.cancelUserSubscription({
+        userId: authUser.uid,
+        email: authUser.email,
+        provider: billingProvider,
+        reason: typeof reason === "string" ? reason.slice(0, 80) : "subscription.canceled_in_app"
+      });
+
+      // Mirror canceled entitlement state to Firestore user & subscription docs
+      if (adminDb) {
+        try {
+          const userRef = adminDb.collection("users").doc(authUser.uid);
+          const subRef = userRef.collection("settings").doc("subscription");
+          await userRef.set(
+            {
+              isProMember: false,
+              isPro: false,
+              subscriptionStatus: "canceled",
+              updatedAt: Date.now()
+            },
+            { merge: true }
+          );
+          await subRef.set(
+            {
+              isActive: false,
+              updatedAt: Date.now()
+            },
+            { merge: true }
+          );
+        } catch (dbErr) {
+          console.warn("[In-App Cancel Firestore Notice]:", dbErr);
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        billingState: outcome.subscriberBillingState,
+        parentDiscountDelta: outcome.parentDiscountDelta ?? 0
+      });
+    } catch (err: any) {
+      console.error("[In-App Cancel Subscription Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to cancel subscription." });
+    }
+  });
+
+  // 5h. Admin Referral Genealogy Tree & Payment Lifecycle Audit Ledger (Admin Only)
+  app.get("/api/admin/referral-tree", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!isServerAdmin(authUser)) {
+        return res.status(403).json({ error: "Forbidden: Administrator privileges required." });
+      }
+
+      const query = typeof req.query.q === "string" ? req.query.q.slice(0, 120) : "";
+      const eventType = typeof req.query.eventType === "string" ? req.query.eventType.slice(0, 40) : "ALL";
+      const limitParam = Number(req.query.limit || 250);
+      const limitEvents = Number.isFinite(limitParam) ? Math.min(500, Math.max(10, limitParam)) : 250;
+
+      const snapshot = await referralBillingEngine.getTreeLedger().getAdminTreeSnapshot({
+        query,
+        eventType,
+        limitEvents
+      });
+
+      return res.status(200).json({
+        success: true,
+        ...snapshot
+      });
+    } catch (err: any) {
+      console.error("[Admin Referral Tree Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to load referral genealogy tree." });
+    }
+  });
+
+  // =========================================================================
+  // IN-APP AI CUSTOMER SUPPORT CHATBOT (DUAL-PASS SECURITY + 6-MONTH ARCHIVE)
+  // =========================================================================
+
+  // Start or resume an authenticated user's support chat session
+  app.post("/api/support-chat/session", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Sign in to use Customer Support Chat." });
+      }
+      const forceNew = Boolean(req.body?.forceNew);
+      const displayName =
+        typeof req.body?.displayName === "string" ? req.body.displayName.slice(0, 80) : undefined;
+
+      const session = await supportChatbotService.startOrGetSession({
+        userId: authUser.uid,
+        email: authUser.email || "",
+        displayName,
+        forceNew
+      });
+      return res.status(200).json({ success: true, ...session });
+    } catch (err: any) {
+      console.error("[SupportChat Session Error]:", err?.message || err);
+      return res.status(500).json({ error: err?.message || "Failed to initialize support chat." });
+    }
+  });
+
+  // Send a message through Pass 1 (Support Agent) + Moderation + Pass 2 (Independent Security Auditor)
+  app.post("/api/support-chat/message", strictAuthWriteLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Sign in to send support messages." });
+      }
+      const sessionId = typeof req.body?.sessionId === "string" ? req.body.sessionId.trim() : "";
+      const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+      const displayName =
+        typeof req.body?.displayName === "string" ? req.body.displayName.slice(0, 80) : undefined;
+
+      if (!sessionId || !/^sup_[0-9]+_[a-f0-9]+$/.test(sessionId)) {
+        return res.status(400).json({ error: "Invalid support chat session ID." });
+      }
+      if (!message || message.length > 1500) {
+        return res.status(400).json({ error: "Message must be between 1 and 1500 characters." });
+      }
+
+      const result = await supportChatbotService.sendMessage({
+        userId: authUser.uid,
+        email: authUser.email || "",
+        displayName,
+        sessionId,
+        message
+      });
+
+      return res.status(200).json({ success: true, ...result });
+    } catch (err: any) {
+      console.error("[SupportChat Message Error]:", err?.message || err);
+      const status = err?.message?.includes("not found") ? 404 : 500;
+      return res.status(status).json({
+        error: err?.message || "Support assistant encountered a temporary issue. Please try again."
+      });
+    }
+  });
+
+  // Admin-only: Overview of 3-strike misuse incidents, moderation counts, and 6-month encrypted archives
+  app.get("/api/admin/support-chats/overview", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!isServerAdmin(authUser)) {
+        return res.status(403).json({ error: "Forbidden: Administrator privileges required." });
+      }
+      const q = typeof req.query.q === "string" ? req.query.q.slice(0, 120) : "";
+      const onlyFlagged = req.query.onlyFlagged === "true";
+
+      const overview = await supportChatbotService.getAdminSafetyOverview({ q, onlyFlagged });
+      return res.status(200).json({ success: true, ...overview });
+    } catch (err: any) {
+      console.error("[Admin Support Safety Overview Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to load support chat safety overview." });
+    }
+  });
+
+  // Admin-only: Decrypt & decompress a specific stored 6-month support chat transcript for manual verification
+  app.get("/api/admin/support-chats/sessions/:sessionId/transcript", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!isServerAdmin(authUser)) {
+        return res.status(403).json({ error: "Forbidden: Administrator privileges required." });
+      }
+      const sessionId = String(req.params.sessionId || "").trim();
+      if (!sessionId || !/^sup_[0-9]+_[a-f0-9]+$/.test(sessionId)) {
+        return res.status(400).json({ error: "Invalid session ID." });
+      }
+
+      const data = await supportChatbotService.decryptArchiveForAdmin(sessionId);
+      if (!data) {
+        return res.status(404).json({ error: "Support chat archive not found." });
+      }
+      return res.status(200).json({ success: true, ...data });
+    } catch (err: any) {
+      console.error("[Admin Decrypt Transcript Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to decrypt support chat archive." });
+    }
+  });
+
+  // Admin-only: Record manual verification decision & notes on a flagged abuse incident
+  app.post("/api/admin/support-chats/incidents/:incidentId/review", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!isServerAdmin(authUser)) {
+        return res.status(403).json({ error: "Forbidden: Administrator privileges required." });
+      }
+      const incidentId = String(req.params.incidentId || "").trim();
+      const reviewStatus = req.body?.reviewStatus;
+      const adminNotes = typeof req.body?.adminNotes === "string" ? req.body.adminNotes : "";
+
+      if (!["PENDING_REVIEW", "VERIFIED_BY_ADMIN", "DISMISSED"].includes(reviewStatus)) {
+        return res.status(400).json({ error: "Invalid review status." });
+      }
+
+      const updated = await supportChatbotService.reviewIncident({
+        incidentId,
+        reviewStatus,
+        adminNotes,
+        adminEmail: authUser?.email || "sreeraghk@gmail.com"
+      });
+      if (!updated) {
+        return res.status(404).json({ error: "Incident record not found." });
+      }
+      return res.status(200).json({ success: true, incident: updated });
+    } catch (err: any) {
+      console.error("[Admin Review Incident Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to update incident review status." });
+    }
+  });
+
+  // 6. Issue single-use short-lived SSE ticket (avoids placing Firebase JWTs in URLs)
+  app.post("/api/realtime/ticket", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+      const issued = realtimeEventHub.issueTicket(authUser.uid, authUser.email);
+      return res.status(200).json(issued);
+    } catch (err: any) {
+      return res.status(500).json({ error: "Failed to issue real-time stream ticket." });
+    }
+  });
+
+  // 7. Real-Time Server-Sent Events (SSE) stream for billing_state_updated & new_notification
+  app.get("/api/realtime/events", standardApiLimiter, async (req, res) => {
+    const ticket = typeof req.query.ticket === "string" ? req.query.ticket : "";
+    let userId: string | null = null;
+
+    if (ticket) {
+      const consumed = realtimeEventHub.consumeTicket(ticket);
+      if (consumed) userId = consumed.userId;
+    } else {
+      const authUser = await verifyAuthUser(req);
+      if (authUser) userId = authUser.uid;
+    }
+
+    if (!userId) {
+      return res.status(401).json({ error: "Unauthorized: Valid stream ticket or Firebase token required." });
+    }
+
+    realtimeEventHub.attachClient(userId, req, res);
+  });
+
   // =========================================================================
   // DODO PAYMENTS & COMPLIANCE SERVER ENDPOINTS (MEASURE 2, 3, 4)
   // =========================================================================
@@ -369,9 +932,37 @@ async function startServer() {
         return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required to initialize checkout session." });
       }
 
-      const { planId } = req.body || {};
+      const { planId, referralCode, deviceFingerprint } = req.body || {};
       const validPlans = ['pro_monthly', 'pro_yearly'];
       const targetPlan = validPlans.includes(planId) ? planId : 'pro_monthly';
+
+      // If existing unreferred user enters a referral code at checkout, bind it atomically before payment
+      if (typeof referralCode === "string" && referralCode.trim().length > 0) {
+        try {
+          await referralBillingEngine.bindReferral({
+            referredUserId: authUser.uid,
+            referredEmail: authUser.email,
+            referralCode,
+            deviceFingerprint: typeof deviceFingerprint === "string" ? deviceFingerprint : undefined,
+            source: "CHECKOUT_CODE"
+          });
+        } catch (bindErr: any) {
+          if (bindErr?.code !== "REFERRAL_ALREADY_APPLIED") {
+            return res.status(bindErr?.statusCode || 400).json({
+              error: bindErr?.message || "Invalid referral code.",
+              code: bindErr?.code || "REFERRAL_BIND_FAILED"
+            });
+          }
+        }
+      }
+
+      const checkoutPreview = await referralBillingEngine.previewCheckout({
+        userId: authUser.uid,
+        email: authUser.email,
+        planId: targetPlan,
+        deviceFingerprint: typeof deviceFingerprint === "string" ? deviceFingerprint : undefined
+      });
+      const billingBreakdown = checkoutPreview.breakdown;
 
       const dodoApiKey = process.env.DODO_PAYMENTS_API_KEY;
       const dodoEnv = process.env.DODO_PAYMENTS_ENVIRONMENT || 'test_mode';
@@ -383,13 +974,17 @@ async function startServer() {
       const productMetadata = {
         product_name: targetPlan === 'pro_yearly' ? 'Talky Bean Pro - Annual Membership' : 'Talky Bean Pro - Monthly Membership',
         category: 'EDTECH_SAAS_SUBSCRIPTION',
-        billing_currency: 'INR',
-        amount_inr: targetPlan === 'pro_yearly' ? 6999 : 799,
+        billing_currency: billingBreakdown.currency,
+        amount_inr: billingBreakdown.net_payable,
+        base_amount_inr: billingBreakdown.base_amount,
+        discount_pct: billingBreakdown.discount_pct,
+        discount_amount_inr: billingBreakdown.discount_amount,
+        tax_amount_inr: billingBreakdown.tax_amount,
         proga_compliant: true, // Prohibits deposit-based wagering or convertible cash tokens
         rbi_auto_debit_notice_supported: true
       };
 
-      console.log(`[Dodo Checkout] User ${authUser.uid} requesting ${targetPlan} session under ${dodoEnv}.`);
+      console.log(`[Dodo Checkout] User ${authUser.uid} requesting ${targetPlan} (discount: ${billingBreakdown.discount_pct}%, net: ₹${billingBreakdown.net_payable}) under ${dodoEnv}.`);
 
       if (dodoApiKey && dodoApiKey !== "MISSING_KEY" && !dodoApiKey.includes("YOUR_")) {
         // Call real Dodo Payments API
@@ -409,6 +1004,10 @@ async function startServer() {
             metadata: {
               userId: authUser.uid,
               userEmail: authUser.email || '',
+              referralDiscountPct: String(billingBreakdown.discount_pct),
+              baseAmountInr: String(billingBreakdown.base_amount),
+              taxAmountInr: String(billingBreakdown.tax_amount),
+              netPayableInr: String(billingBreakdown.net_payable),
               compliance: 'PROGA_2025_EDTECH_SAAS'
             }
           })
@@ -421,14 +1020,29 @@ async function startServer() {
         }
 
         const data = await response.json();
+        await referralBillingEngine
+          .recordCheckoutStarted({
+            userId: authUser.uid,
+            email: authUser.email,
+            provider: "DODO",
+            planId: targetPlan,
+            amount: billingBreakdown.net_payable,
+            currency: billingBreakdown.currency,
+            subscriptionId: data.subscription_id || null,
+            providerCustomerId: data.customer_id || data.customer?.id || null
+          })
+          .catch((e) => console.warn("[ReferralTree] Checkout start log notice:", e?.message || e));
+
         return res.json({
           checkoutUrl: data.payment_link || data.checkout_url,
           subscriptionId: data.subscription_id,
           environment: dodoEnv,
-          metadata: productMetadata
+          metadata: productMetadata,
+          billingBreakdown
         });
       } else {
         // Safe Sandbox Checkout response when API secret is not configured in Cloud Run env
+        const sandboxSubId = `sub_sandbox_${Date.now()}`;
         const mockCheckoutUrl = `${process.env.APP_URL || ''}/?sandbox_checkout=true&userId=${authUser.uid}&plan=${targetPlan}`;
         
         // Log transaction intent for GST & statutory audit
@@ -436,7 +1050,7 @@ async function startServer() {
           id: `aud_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
           eventType: 'checkout.session_created',
           userId: authUser.uid,
-          amount: productMetadata.amount_inr,
+          amount: billingBreakdown.net_payable,
           currency: 'INR',
           complianceCategory: 'EDTECH_SAAS_SUBSCRIPTION',
           timestamp: Date.now(),
@@ -444,13 +1058,26 @@ async function startServer() {
           status: 'SUCCESS'
         });
 
+        await referralBillingEngine
+          .recordCheckoutStarted({
+            userId: authUser.uid,
+            email: authUser.email,
+            provider: "DODO",
+            planId: targetPlan,
+            amount: billingBreakdown.net_payable,
+            currency: billingBreakdown.currency,
+            subscriptionId: sandboxSubId
+          })
+          .catch((e) => console.warn("[ReferralTree] Sandbox checkout start log notice:", e?.message || e));
+
         return res.json({
           checkoutUrl: mockCheckoutUrl,
-          subscriptionId: `sub_sandbox_${Date.now()}`,
+          subscriptionId: sandboxSubId,
           isSandbox: true,
           environment: dodoEnv,
           message: "Dodo Payments sandbox checkout initialized successfully.",
-          metadata: productMetadata
+          metadata: productMetadata,
+          billingBreakdown
         });
       }
     } catch (error: any) {
@@ -459,8 +1086,8 @@ async function startServer() {
     }
   });
 
-  // 2. Cryptographic Webhook Endpoint (MEASURE 2)
-  app.post("/api/payments/dodo/webhook", webhookLimiter, async (req: any, res) => {
+  // 2. Cryptographic Webhook Handler for Dodo Payments (mounted at both /api/payments/dodo/webhook and /api/webhooks/dodo)
+  const handleDodoWebhook: express.RequestHandler = async (req: any, res) => {
     try {
       const webhookSecret = process.env.DODO_PAYMENTS_WEBHOOK_SECRET;
       const signatureHeader = req.headers["x-dodo-signature"] || req.headers["webhook-signature"] || req.headers["x-signature"];
@@ -497,24 +1124,87 @@ async function startServer() {
       }
 
       const event = req.body || {};
-      const eventType = event.type || event.event || 'payment.succeeded';
+      const eventType = String(event.type || event.event || 'payment.succeeded');
       const eventData = event.data || event.payload || {};
       const userId = eventData.metadata?.userId || eventData.customer?.metadata?.userId || 'system';
+      const userEmail = eventData.metadata?.userEmail || eventData.customer?.email || undefined;
+      const userDisplayName = eventData.customer?.name || eventData.metadata?.userName || undefined;
       const dodoSubId = eventData.subscription_id || eventData.id || `sub_${Date.now()}`;
       const customerId = eventData.customer_id || eventData.customer?.id || 'cust_dodo';
+      const planId = eventData.product_id === 'pro_yearly' ? 'pro_yearly' : 'pro_monthly';
+      const eventId = String(
+        event.id ||
+        event.event_id ||
+        req.headers["webhook-id"] ||
+        `dodo_${crypto.createHash("sha256").update(rawBody).digest("hex").slice(0, 32)}`
+      );
+      const paymentInstrumentRaw =
+        eventData.payment_method_id ||
+        eventData.card_fingerprint ||
+        eventData.payment_method?.fingerprint ||
+        null;
 
-      console.log(`[Dodo Webhook Verified] Event: ${eventType} for User: ${userId}`);
+      console.log(`[Dodo Webhook Verified] Event: ${eventType} (${eventId}) for User: ${userId}`);
 
-      // Provision user entitlement in Firestore upon payment/subscription verification
-      if (
-        eventType.includes('payment.succeeded') ||
-        eventType.includes('subscription.active') ||
-        eventType.includes('subscription.created') ||
-        eventType.includes('payment.captured')
-      ) {
-        if (adminDb && userId && userId !== 'system' && userId !== 'unknown_attacker') {
-          try {
-            const userRef = adminDb.collection('users').doc(userId);
+      const lowerType = eventType.toLowerCase();
+      const isActivationEvent =
+        lowerType.includes('payment.succeeded') ||
+        lowerType.includes('subscription.active') ||
+        lowerType.includes('subscription.created') ||
+        lowerType.includes('subscription.renewed') ||
+        lowerType.includes('payment.captured');
+      const isPaymentFailedEvent =
+        lowerType.includes('payment.failed') ||
+        lowerType.includes('payment.declined') ||
+        lowerType.includes('subscription.on_hold') ||
+        lowerType.includes('subscription.failed');
+      const isCancellationEvent =
+        lowerType.includes('subscription.cancelled') ||
+        lowerType.includes('subscription.canceled') ||
+        lowerType.includes('subscription.expired');
+
+      const referralAction = isActivationEvent
+        ? "ACTIVATE"
+        : isPaymentFailedEvent
+        ? "PAYMENT_FAILED"
+        : isCancellationEvent
+        ? "CANCEL"
+        : "IGNORE";
+
+      // Run ACID idempotent referral, dynamic discount & notification update
+      const referralOutcome = await referralBillingEngine.processSubscriptionWebhookEvent({
+        eventId,
+        provider: "DODO",
+        billingProvider: "DODO",
+        eventType,
+        action: referralAction,
+        userId,
+        userEmail,
+        userDisplayName,
+        providerSubscriptionId: dodoSubId,
+        providerCustomerId: customerId,
+        planId,
+        planBaseAmount: getPlanBaseAmountInr(planId),
+        nextBillingDate: eventData.next_billing_date ? new Date(eventData.next_billing_date).getTime() : null,
+        paymentInstrumentRaw: typeof paymentInstrumentRaw === "string" ? paymentInstrumentRaw : null,
+        rawPayload: event
+      });
+
+      if (referralOutcome.duplicate) {
+        console.log(`[Dodo Webhook Idempotency] Duplicate event ${eventId} ignored safely.`);
+        return res.status(200).json({
+          status: "duplicate_ignored",
+          eventId,
+          verifiedSignature: true
+        });
+      }
+
+      // Provision or revoke user entitlement in Firestore upon payment/subscription verification
+      if (adminDb && userId && userId !== 'system' && userId !== 'unknown_attacker') {
+        try {
+          const userRef = adminDb.collection('users').doc(userId);
+          const subRef = userRef.collection('settings').doc('subscription');
+          if (isActivationEvent) {
             await userRef.set({
               isProMember: true,
               isPro: true,
@@ -523,21 +1213,33 @@ async function startServer() {
               updatedAt: Date.now()
             }, { merge: true });
 
-            const subRef = userRef.collection('settings').doc('subscription');
             await subRef.set({
               isActive: true,
               entitlementId: 'le_premium',
-              productId: 'pro_monthly',
+              productId: planId,
               platform: 'dodo',
               dodoCustomerId: customerId,
               dodoSubscriptionId: dodoSubId,
               updatedAt: Date.now()
             }, { merge: true });
+          } else if (isCancellationEvent || isPaymentFailedEvent) {
+            await userRef.set({
+              isProMember: false,
+              isPro: false,
+              subscriptionStatus: isPaymentFailedEvent ? 'payment_failed' : 'canceled',
+              updatedAt: Date.now()
+            }, { merge: true });
 
-            console.log(`[Firebase Admin Provisioning] Successfully flipped isProMember=true for user: ${userId}`);
-          } catch (dbErr) {
-            console.error('[Firebase Admin Error]: Failed to update user record in Firestore:', dbErr);
+            await subRef.set({
+              isActive: false,
+              platform: 'dodo',
+              dodoCustomerId: customerId,
+              dodoSubscriptionId: dodoSubId,
+              updatedAt: Date.now()
+            }, { merge: true });
           }
+        } catch (dbErr) {
+          console.error('[Firebase Admin Error]: Failed to update user entitlement in Firestore:', dbErr);
         }
       }
 
@@ -548,25 +1250,30 @@ async function startServer() {
         userId,
         dodoCustomerId: customerId,
         dodoSubscriptionId: dodoSubId,
-        amount: eventData.amount || 799,
+        amount: eventData.amount || getPlanBaseAmountInr(planId),
         currency: eventData.currency || 'INR',
         complianceCategory: 'EDTECH_SAAS_SUBSCRIPTION',
         timestamp: Date.now(),
         signatureVerified: true,
-        status: 'SUCCESS'
+        status: isPaymentFailedEvent ? 'FAILED' : 'SUCCESS'
       });
 
       return res.status(200).json({
         status: "success",
+        eventId,
         processedEvent: eventType,
         verifiedSignature: true,
+        parentDiscountDelta: referralOutcome.parentDiscountDelta ?? 0,
         timestamp: Date.now()
       });
     } catch (error: any) {
       console.error("[Dodo Webhook Error]:", error);
       return res.status(500).json({ error: "Internal error processing payment webhook event." });
     }
-  });
+  };
+
+  app.post("/api/payments/dodo/webhook", webhookLimiter, handleDodoWebhook);
+  app.post("/api/webhooks/dodo", webhookLimiter, handleDodoWebhook);
 
   // 3. Server-verified Subscription Status Endpoint
   app.get("/api/payments/subscription-status", standardApiLimiter, async (req, res) => {
@@ -721,12 +1428,14 @@ async function startServer() {
         console.warn(`[Account Deletion Notice] Complaints cleanup notice:`, complaintErr?.message || complaintErr);
       }
 
-      // Step C: Recursively delete Firestore /users/{uid} document and all subcollections
-      // (settings/profile, settings/subscription, stats/progress, stats/fluency, files/*, subscriptions/*, etc.)
+      // Step C: Recursively delete Firestore /users/{uid} document and all subcollections,
+      // plus top-level /personal_learning_goals/{uid} document
       try {
+        await adminDb.collection('personal_learning_goals').doc(uid).delete().catch(() => {});
+        userPersonalGoalsCache.delete(uid);
         const userDocRef = adminDb.collection('users').doc(uid);
         await adminDb.recursiveDelete(userDocRef);
-        console.log(`[Account Deletion] Recursively deleted Firestore /users/${uid} and all subcollections.`);
+        console.log(`[Account Deletion] Recursively deleted Firestore /users/${uid}, /personal_learning_goals/${uid}, and all subcollections.`);
       } catch (firestoreErr: any) {
         console.error(`[Account Deletion Error] Firestore recursive delete failed for ${uid}:`, firestoreErr);
         return res.status(500).json({ error: "Failed to purge database records. Please retry." });
@@ -880,6 +1589,16 @@ async function startServer() {
 
       await adminDb.collection('complaints').doc(ticketId).set(newTicket);
       console.log(`[Complaints Portal] Ticket created: ${ticketId} by user: ${authUser.uid}`);
+
+      // Push real-time notification into Settings -> Notifications inbox
+      await referralBillingEngine.recordNotification({
+        userId: authUser.uid,
+        category: "SUPPORT",
+        eventType: "COMPLAINT_REGISTERED",
+        title: `Support ticket registered (${ticketId})`,
+        message: `We received your ticket "${newTicket.subject}". Our support team will reply shortly.`,
+        metadata: { ticket_id: ticketId, category }
+      }).catch((e) => console.warn("[Complaints Notification Notice]:", e?.message || e));
 
       // Strip internalNotes before returning to client
       const { internalNotes, ...sanitizedTicket } = newTicket;
@@ -1077,6 +1796,25 @@ async function startServer() {
       await docRef.update(updates);
       const updatedSnap = await docRef.get();
 
+      // Notify the customer in Settings -> Notifications when support replies or resolves the ticket
+      if (data.userId && (adminResponseText?.trim() || updates.status === "Resolved" || updates.status === "Closed")) {
+        const previewText =
+          typeof adminResponseText === "string" && adminResponseText.trim().length > 0
+            ? adminResponseText.trim().slice(0, 180)
+            : `Your ticket status was updated to ${updates.status}.`;
+        await referralBillingEngine.recordNotification({
+          userId: data.userId,
+          category: "SUPPORT",
+          eventType: "COMPLAINT_RESOLVED",
+          title:
+            updates.status === "Resolved"
+              ? `Support ticket resolved (${ticketId})`
+              : `New reply on ticket ${ticketId}`,
+          message: previewText,
+          metadata: { ticket_id: ticketId, status: updates.status || data.status }
+        }).catch((e) => console.warn("[Admin Complaint Notification Notice]:", e?.message || e));
+      }
+
       return res.status(200).json({ success: true, ticket: updatedSnap.data() });
     } catch (err: any) {
       console.error("[Admin Update Complaint Exception]:", err?.message);
@@ -1101,8 +1839,8 @@ async function startServer() {
     });
   });
 
-  // 5. RevenueCat Server Webhook Endpoint (Native Store Lifecycle Synchronization)
-  app.post("/api/payments/revenuecat/webhook", webhookLimiter, async (req: any, res) => {
+  // 5. RevenueCat Server Webhook Handler (mounted at both /api/payments/revenuecat/webhook and /api/webhooks/revenuecat)
+  const handleRevenueCatWebhook: express.RequestHandler = async (req: any, res) => {
     try {
       const authHeader = req.headers["authorization"] || req.headers["x-revenuecat-token"];
       const webhookAuthToken = process.env.REVENUECAT_WEBHOOK_AUTH_TOKEN;
@@ -1121,41 +1859,90 @@ async function startServer() {
       }
 
       const expectedBearer = webhookAuthToken.startsWith("Bearer ") ? webhookAuthToken : `Bearer ${webhookAuthToken}`;
-      if (authHeader !== expectedBearer && authHeader !== webhookAuthToken) {
+      const providedBuf = Buffer.from(String(authHeader || ""), "utf-8");
+      const expectedBearerBuf = Buffer.from(expectedBearer, "utf-8");
+      const expectedRawBuf = Buffer.from(webhookAuthToken, "utf-8");
+      const matchesBearer =
+        providedBuf.length === expectedBearerBuf.length &&
+        crypto.timingSafeEqual(providedBuf, expectedBearerBuf);
+      const matchesRaw =
+        providedBuf.length === expectedRawBuf.length &&
+        crypto.timingSafeEqual(providedBuf, expectedRawBuf);
+      if (!matchesBearer && !matchesRaw) {
         console.warn("[SECURITY ALERT] Invalid RevenueCat webhook authorization header rejected.");
         return res.status(401).json({ error: "Unauthorized: Invalid RevenueCat webhook credentials." });
       }
 
       const body = req.body || {};
       const event = body.event || {};
-      const eventType = event.type || "UNKNOWN";
+      const eventType = String(event.type || "UNKNOWN");
       const appUserId = event.app_user_id;
       const eventTimestamp = event.event_timestamp_ms || Date.now();
       const entitlementIds: string[] = event.entitlement_ids || (event.entitlement_id ? [event.entitlement_id] : []);
-      const isTalkyBeanPro = entitlementIds.includes("TALKY_BEAN_PRO") || (event.product_id && event.product_id.includes("pro"));
+      const isTalkyBeanPro = entitlementIds.includes("TALKY_BEAN_PRO") || (event.product_id && String(event.product_id).includes("pro"));
       const store = event.store === "PLAY_STORE" ? "google_play" : event.store === "APP_STORE" ? "apple_store" : "native_store";
+      const billingProvider = event.store === "APP_STORE" ? "APPLE_IAP" : "GOOGLE_PLAY";
+      const eventId = String(
+        event.id ||
+        `rc_${crypto.createHash("sha256").update(req.rawBody || JSON.stringify(body)).digest("hex").slice(0, 32)}`
+      );
 
-      console.log(`[RevenueCat Webhook] Event: ${eventType} (ts: ${eventTimestamp}) for App User: ${appUserId}, Store: ${store}`);
+      console.log(`[RevenueCat Webhook] Event: ${eventType} (${eventId}, ts: ${eventTimestamp}) for App User: ${appUserId}, Store: ${store}`);
 
       if (!appUserId || appUserId.startsWith("$RCAnonymousID")) {
         return res.status(200).json({ received: true, note: "Anonymous event acknowledged without user binding." });
       }
 
       // Webhook Lifecycle Semantics:
-      // Granting events:
       const isGrantEvent = [
-        "INITIAL_PURCHASE", 
-        "RENEWAL", 
-        "UNCANCELLATION", 
+        "INITIAL_PURCHASE",
+        "RENEWAL",
+        "UNCANCELLATION",
         "SUBSCRIPTION_EXTENDED"
       ].includes(eventType);
 
-      // Revocation events: Only EXPIRATION and REVOCATION immediately terminate access.
-      // CANCELLATION indicates auto-renewal turned off; user maintains access until expiresAt.
+      const isBillingFailureEvent = eventType === "BILLING_ISSUE";
       const isRevokeEvent = [
-        "EXPIRATION", 
+        "EXPIRATION",
         "REVOCATION"
       ].includes(eventType);
+      const isImmediateReferralCancel = isRevokeEvent || eventType === "CANCELLATION";
+
+      const referralAction = !isTalkyBeanPro
+        ? "IGNORE"
+        : isGrantEvent
+        ? "ACTIVATE"
+        : isBillingFailureEvent
+        ? "PAYMENT_FAILED"
+        : isImmediateReferralCancel
+        ? "CANCEL"
+        : "IGNORE";
+
+      const planId = String(event.product_id || "").includes("year") ? "pro_yearly" : "pro_monthly";
+
+      // Run ACID idempotent referral, dynamic discount & notification transaction
+      const referralOutcome = await referralBillingEngine.processSubscriptionWebhookEvent({
+        eventId,
+        provider: "REVENUECAT",
+        billingProvider,
+        eventType,
+        action: referralAction,
+        userId: appUserId,
+        userEmail: event.subscriber_attributes?.$email?.value,
+        userDisplayName: event.subscriber_attributes?.$displayName?.value,
+        providerSubscriptionId: event.original_transaction_id || event.transaction_id || null,
+        providerCustomerId: event.original_app_user_id || appUserId,
+        planId,
+        planBaseAmount: getPlanBaseAmountInr(planId),
+        nextBillingDate: typeof event.expiration_at_ms === "number" ? event.expiration_at_ms : null,
+        paymentInstrumentRaw: event.original_transaction_id || null,
+        rawPayload: body
+      });
+
+      if (referralOutcome.duplicate) {
+        console.log(`[RevenueCat Webhook Idempotency] Duplicate event ${eventId} ignored safely.`);
+        return res.status(200).json({ received: true, duplicate: true, eventId });
+      }
 
       if (adminDb && isTalkyBeanPro) {
         const userRef = adminDb.collection("users").doc(appUserId);
@@ -1207,15 +1994,13 @@ async function startServer() {
           }, { merge: true }).catch(err => console.warn("[RC Firestore Sub Revoke Error]:", err));
 
           console.log(`[RevenueCat Webhook Provisioning] Revoked TALKY_BEAN_PRO for ${appUserId}`);
-        } else if (eventType === "CANCELLATION") {
-          // Cancellation of auto-renewal does NOT immediately revoke active access;
-          // user retains Pro status until expiration date arrives.
+        } else if (eventType === "CANCELLATION" || eventType === "BILLING_ISSUE") {
           await subRef.set({
-            cancelAtPeriodEnd: true,
+            cancelAtPeriodEnd: eventType === "CANCELLATION",
+            billingIssueDetected: eventType === "BILLING_ISSUE",
             lastEventTimestamp: eventTimestamp,
             updatedAt: Date.now()
           }, { merge: true }).catch(err => console.warn("[RC Firestore Sub Cancellation Error]:", err));
-          console.log(`[RevenueCat Webhook] Auto-renewal cancelled for ${appUserId}; active access preserved until period end.`);
         }
       }
 
@@ -1229,15 +2014,24 @@ async function startServer() {
         currency: event.currency || "USD",
         complianceCategory: "EDTECH_SAAS_SUBSCRIPTION",
         signatureVerified: true,
-        status: "SUCCESS"
+        status: isBillingFailureEvent ? "FAILED" : "SUCCESS"
       });
 
-      return res.status(200).json({ received: true, event: eventType, user: appUserId });
+      return res.status(200).json({
+        received: true,
+        eventId,
+        event: eventType,
+        user: appUserId,
+        parentDiscountDelta: referralOutcome.parentDiscountDelta ?? 0
+      });
     } catch (err: any) {
       console.error("[RevenueCat Webhook Exception]:", err);
       return res.status(500).json({ error: "Failed to process RevenueCat webhook." });
     }
-  });
+  };
+
+  app.post("/api/payments/revenuecat/webhook", webhookLimiter, handleRevenueCatWebhook);
+  app.post("/api/webhooks/revenuecat", webhookLimiter, handleRevenueCatWebhook);
 
   // 5. Compliance Report Endpoint (PROGA 2025 & Statutory Audit)
   app.get("/api/payments/compliance-report", standardApiLimiter, (_req, res) => {
@@ -1260,7 +2054,6 @@ async function startServer() {
           details: "Zero client-side API secret leaks. Secrets stored strictly in Cloud Run environment variables. Cryptographic webhook verification active."
         }
       ],
-      totalAuditLogsLogged: auditLogStore.length,
       serverTime: new Date().toISOString()
     });
   });
@@ -2179,6 +2972,490 @@ async function startServer() {
   });
 
   // =========================================================================
+  // TOP-LEVEL PERSONAL LEARNING GOALS STORE & RESOLUTION (40% MODULE MANDATE)
+  // =========================================================================
+  const userPersonalGoalsCache = new Map<string, { goals: string; aiAssessment?: string; updatedAt: number }>();
+
+  async function resolveUserPersonalLearningGoals(
+    userId: string,
+    clientGoals?: string,
+    clientAssessment?: string
+  ): Promise<{ goals: string; aiAssessment?: string }> {
+    const safeClientGoals = typeof clientGoals === "string" ? clientGoals.trim().slice(0, 1500) : "";
+    const safeClientAssessment = typeof clientAssessment === "string" ? clientAssessment.trim().slice(0, 1500) : "";
+
+    // 1. Check authoritative top-level Firestore record first when Admin SDK is available
+    if (adminDb && userId) {
+      try {
+        const [topGoalSnap, userSnap] = await Promise.all([
+          adminDb.collection("personal_learning_goals").doc(userId).get().catch(() => null),
+          adminDb.collection("users").doc(userId).get().catch(() => null)
+        ]);
+
+        if (topGoalSnap && topGoalSnap.exists) {
+          const data = topGoalSnap.data() || {};
+          const dbGoals = typeof data.goals === "string" ? data.goals.trim().slice(0, 1500) : "";
+          const dbAssessment = typeof data.aiAssessment === "string" ? data.aiAssessment.trim().slice(0, 1500) : undefined;
+          if (dbGoals) {
+            userPersonalGoalsCache.set(userId, {
+              goals: dbGoals,
+              aiAssessment: dbAssessment,
+              updatedAt: typeof data.updatedAt === "number" ? data.updatedAt : Date.now()
+            });
+            return { goals: dbGoals, aiAssessment: dbAssessment };
+          }
+        }
+
+        if (userSnap && userSnap.exists) {
+          const uData = userSnap.data() || {};
+          const uGoals = typeof uData.personalLearningGoals === "string" ? uData.personalLearningGoals.trim().slice(0, 1500) : "";
+          const uAssessment = typeof uData.personalGoalsAssessment === "string" ? uData.personalGoalsAssessment.trim().slice(0, 1500) : undefined;
+          if (uGoals) {
+            userPersonalGoalsCache.set(userId, {
+              goals: uGoals,
+              aiAssessment: uAssessment,
+              updatedAt: typeof uData.personalGoalsUpdatedAt === "number" ? uData.personalGoalsUpdatedAt : Date.now()
+            });
+            return { goals: uGoals, aiAssessment: uAssessment };
+          }
+        }
+
+        // Legacy fallback: check nested profile doc if top-level doc wasn't migrated yet
+        const legacyProfileSnap = await adminDb
+          .collection("users")
+          .doc(userId)
+          .collection("settings")
+          .doc("profile")
+          .get()
+          .catch(() => null);
+        if (legacyProfileSnap && legacyProfileSnap.exists) {
+          const pData = legacyProfileSnap.data()?.data || {};
+          const legacyGoals = typeof pData.goals === "string" ? pData.goals.trim().slice(0, 1500) : "";
+          const legacyAssessment = typeof pData.aiAssessment === "string" ? pData.aiAssessment.trim().slice(0, 1500) : undefined;
+          if (legacyGoals) {
+            userPersonalGoalsCache.set(userId, {
+              goals: legacyGoals,
+              aiAssessment: legacyAssessment,
+              updatedAt: Date.now()
+            });
+            return { goals: legacyGoals, aiAssessment: legacyAssessment };
+          }
+        }
+      } catch (err: any) {
+        console.warn("[PersonalGoals] Firestore lookup notice (falling back to cache/request):", err?.message || err);
+      }
+    }
+
+    // 2. Check server-side in-memory cache
+    const cached = userPersonalGoalsCache.get(userId);
+    if (cached && cached.goals) {
+      return {
+        goals: safeClientGoals || cached.goals,
+        aiAssessment: safeClientAssessment || cached.aiAssessment
+      };
+    }
+
+    // 3. Fallback to sanitized client payload from authenticated user
+    if (safeClientGoals) {
+      userPersonalGoalsCache.set(userId, {
+        goals: safeClientGoals,
+        aiAssessment: safeClientAssessment || undefined,
+        updatedAt: Date.now()
+      });
+      return {
+        goals: safeClientGoals,
+        aiAssessment: safeClientAssessment || undefined
+      };
+    }
+
+    return { goals: "" };
+  }
+
+  // Save authenticated user's Personal Learning Goals to the top of the database
+  app.post("/api/user/personal-goals", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+
+      const rawGoals = typeof req.body?.goals === "string" ? req.body.goals.trim().slice(0, 1500) : "";
+      const rawAssessment = typeof req.body?.aiAssessment === "string" ? req.body.aiAssessment.trim().slice(0, 1500) : "";
+      const now = Date.now();
+
+      userPersonalGoalsCache.set(authUser.uid, {
+        goals: rawGoals,
+        aiAssessment: rawAssessment || undefined,
+        updatedAt: now
+      });
+
+      if (adminDb) {
+        const email = (authUser.email || "").slice(0, 254);
+        const bodyName = typeof req.body?.displayName === "string" ? req.body.displayName.trim() : "";
+        const displayName = (bodyName || email.split("@")[0] || "User").slice(0, 120);
+
+        const topGoalPayload: Record<string, any> = {
+          userId: authUser.uid,
+          email,
+          displayName,
+          goals: rawGoals,
+          priority: "top",
+          personalizationWeight: 0.4,
+          updatedAt: now
+        };
+        if (rawAssessment) {
+          topGoalPayload.aiAssessment = rawAssessment;
+        }
+
+        const userPatch: Record<string, any> = {
+          personalLearningGoals: rawGoals,
+          personalGoalsPriority: "top",
+          personalGoalsUpdatedAt: now,
+          updatedAt: now
+        };
+        if (rawAssessment) {
+          userPatch.personalGoalsAssessment = rawAssessment;
+        }
+
+        await Promise.allSettled([
+          adminDb.collection("personal_learning_goals").doc(authUser.uid).set(topGoalPayload, { merge: true }),
+          adminDb.collection("users").doc(authUser.uid).set(userPatch, { merge: true })
+        ]);
+      }
+
+      return res.json({
+        success: true,
+        priority: "top",
+        personalizationWeight: 0.4,
+        updatedAt: now
+      });
+    } catch (err: any) {
+      console.error("[PersonalGoals POST Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to save personal learning goals." });
+    }
+  });
+
+  // Fetch authenticated user's top-level Personal Learning Goals
+  app.get("/api/user/personal-goals", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+      const resolved = await resolveUserPersonalLearningGoals(authUser.uid);
+      return res.json({
+        goals: resolved.goals,
+        aiAssessment: resolved.aiAssessment || "",
+        priority: "top",
+        personalizationWeight: 0.4
+      });
+    } catch (err: any) {
+      console.error("[PersonalGoals GET Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to retrieve personal learning goals." });
+    }
+  });
+
+  // =========================================================================
+  // ASYNCHRONOUS READING MODULE GENERATION (p-queue + Context Cache + 24h Buffer)
+  // =========================================================================
+  const readingContextCacheManager = new GeminiContextCacheManager();
+  const tempReadingStore = new TempReadingModuleStore();
+  const readingJobRunner = new ReadingModuleJobRunner(
+    tempReadingStore,
+    readingContextCacheManager,
+    {
+      getAiClient,
+      getCandidateModelChain,
+      isModelDecommissioned: (m) => modelReachabilityRegistry.isDecommissioned(m),
+      recordModelSuccess: (m, ms) => modelReachabilityRegistry.recordSuccess(m, ms),
+      recordModelFailure: (m, err, ms) => modelReachabilityRegistry.recordFailure(m, err, ms),
+      recordCircuitSuccess: () => geminiCircuitBreaker.recordSuccess(),
+      recordCircuit503Cascade: () => geminiCircuitBreaker.recordCascade503Failure(),
+      is503Error: is503UnavailableError,
+      is429Error: is429QuotaError,
+      is402Error: is402PaymentError,
+      recordTokenUsage: (userId, totalTokens) => {
+        const actor = aiTokenBudgetManager.buildActor({ uid: userId }, "async_job_worker");
+        aiTokenBudgetManager.recordActualUsage(actor, totalTokens);
+      }
+    }
+  );
+
+  // 1. Enqueue reading module generation -> immediately returns HTTP 202 with jobId
+  app.post("/api/reading-modules/generate", aiEndpointLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({
+          error: "Unauthorized: Valid Firebase authentication required to generate reading modules.",
+          code: "UNAUTHORIZED",
+          status: 401
+        });
+      }
+
+      const isEligibleAdult = await verifyAdultEligibility(authUser);
+      if (!isEligibleAdult) {
+        return res.status(403).json({
+          error: "Adult eligibility required: Talky Bean is exclusively for learners aged 18 and older.",
+          code: "AGE_CONFIRMATION_REQUIRED",
+          requiresAgeConfirmation: true,
+          status: 403
+        });
+      }
+
+      const breakerCheck = geminiCircuitBreaker.canExecute();
+      if (!breakerCheck.allowed) {
+        return res.status(503).json({
+          error: breakerCheck.reason || "The AI service is temporarily experiencing high demand.",
+          code: "CIRCUIT_BREAKER_OPEN",
+          status: 503
+        });
+      }
+
+      // Validate input parameters strictly
+      const body = req.body || {};
+      const language = typeof body.language === "string" ? body.language.trim().toLowerCase() : "";
+      const level = typeof body.level === "string" ? body.level.trim().toUpperCase() : "";
+      const moduleNumber = typeof body.moduleNumber === "number" && Number.isFinite(body.moduleNumber)
+        ? Math.trunc(body.moduleNumber)
+        : 1;
+      const customTopic = typeof body.customTopic === "string" ? body.customTopic.trim().slice(0, 140) : undefined;
+      const nativeLanguage = typeof body.nativeLanguage === "string" ? body.nativeLanguage.trim().toLowerCase().slice(0, 10) : "en";
+      const clientPersonalGoals = typeof body.personalGoals === "string" ? body.personalGoals.trim().slice(0, 1500) : undefined;
+      const clientPersonalGoalsAssessment = typeof body.personalGoalsAssessment === "string" ? body.personalGoalsAssessment.trim().slice(0, 1500) : undefined;
+
+      if (!language || !/^[a-z]{2,5}$/.test(language)) {
+        return res.status(400).json({ error: "Invalid or missing language code." });
+      }
+      if (!level || level.length > 16 || !/^[A-Z0-9_-]+$/.test(level)) {
+        return res.status(400).json({ error: "Invalid or missing proficiency level." });
+      }
+      if (moduleNumber < 1 || moduleNumber > 9999) {
+        return res.status(400).json({ error: "Invalid moduleNumber." });
+      }
+
+      // Pre-check per-user / global token budget (~2,500 token reservation estimate for 2 stages)
+      const clientIp = getClientIp(req);
+      const tokenActor = aiTokenBudgetManager.buildActor(authUser, clientIp);
+      const budgetCheck = await aiTokenBudgetManager.checkBudget(tokenActor, 2500);
+      if (!budgetCheck.allowed) {
+        return sendTokenQuotaExceeded(res, budgetCheck);
+      }
+
+      // Resolve top-priority personal learning goals from top of database (40% content mandate)
+      const resolvedGoals = await resolveUserPersonalLearningGoals(
+        authUser.uid,
+        clientPersonalGoals,
+        clientPersonalGoalsAssessment
+      );
+      const personalGoals = resolvedGoals.goals || undefined;
+      const personalGoalsAssessment = resolvedGoals.aiAssessment || undefined;
+
+      // Deduplicate active/unfetched job for the same (user, language, level, moduleNumber, topic, personalGoals)
+      const dedupeKey = tempReadingStore.buildDedupeKey({
+        userId: authUser.uid,
+        language,
+        level,
+        moduleNumber,
+        customTopic,
+        personalGoals
+      });
+      const existing = tempReadingStore.findActiveDuplicate(dedupeKey);
+      if (existing) {
+        const qMetrics = readingJobRunner.getQueueMetrics();
+        return res.status(202).json({
+          jobId: existing.jobId,
+          status: existing.status,
+          stage: existing.stage,
+          progress: existing.progress,
+          expiresAt: existing.expiresAt,
+          deduplicated: true,
+          queue: qMetrics
+        });
+      }
+
+      // Create 24-hour staged job and enqueue asynchronously via p-queue
+      const job = tempReadingStore.createJob({
+        userId: authUser.uid,
+        userEmail: authUser.email,
+        language,
+        level,
+        moduleNumber,
+        customTopic: customTopic || undefined,
+        personalGoals,
+        personalGoalsAssessment,
+        nativeLanguage
+      });
+
+      readingJobRunner.enqueue(job);
+      const qMetrics = readingJobRunner.getQueueMetrics();
+
+      return res.status(202).json({
+        jobId: job.jobId,
+        status: job.status,
+        stage: job.stage,
+        progress: job.progress,
+        expiresAt: job.expiresAt,
+        deduplicated: false,
+        queue: qMetrics
+      });
+    } catch (err: any) {
+      console.error("[ReadingModule Generate Enqueue Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to enqueue reading module generation." });
+    }
+  });
+
+  // 2. List current user's active or ready-to-pickup staged jobs (for fetch-on-return across app restarts)
+  app.get("/api/reading-modules/jobs/pending", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+
+      const jobs = tempReadingStore.listByUser(authUser.uid).map((j) => ({
+        jobId: j.jobId,
+        language: j.language,
+        level: j.level,
+        moduleNumber: j.moduleNumber,
+        customTopic: j.customTopic,
+        status: j.status,
+        stage: j.stage,
+        progress: j.progress,
+        createdAt: j.createdAt,
+        updatedAt: j.updatedAt,
+        expiresAt: j.expiresAt,
+        error: j.error,
+        errorCode: j.errorCode
+      }));
+
+      return res.json({
+        jobs,
+        queue: readingJobRunner.getQueueMetrics()
+      });
+    } catch (err: any) {
+      console.error("[ReadingModule Pending List Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to list pending reading jobs." });
+    }
+  });
+
+  // 3. Poll status or fetch completed reading module from 24-hour temporary buffer
+  //    By default, deletes the temporary server copy immediately once fetched.
+  //    Mobile clients may pass ?retainUntilAck=true to commit to IndexedDB first, then call DELETE /api/reading-modules/:jobId.
+  app.get("/api/reading-modules/:jobId", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+
+      const { jobId } = req.params;
+      if (!jobId || !/^rmj_[a-zA-Z0-9-]+$/.test(jobId)) {
+        return res.status(400).json({ error: "Invalid jobId format.", code: "INVALID_JOB_ID" });
+      }
+
+      const job = tempReadingStore.get(jobId);
+      if (!job) {
+        return res.status(404).json({
+          error: "Reading module job not found, already fetched, or expired after the 24-hour buffer window.",
+          code: "JOB_NOT_FOUND_OR_EXPIRED"
+        });
+      }
+
+      // Strict owner-only access check
+      if (job.userId !== authUser.uid && !isServerAdmin(authUser)) {
+        return res.status(403).json({
+          error: "Forbidden: You do not have permission to access this reading module job.",
+          code: "FORBIDDEN"
+        });
+      }
+
+      const retainUntilAck = req.query.retainUntilAck === "true" || req.query.retainUntilAck === "1";
+
+      if (job.status === "completed" && job.result) {
+        const payload = {
+          jobId: job.jobId,
+          status: job.status,
+          stage: job.stage,
+          progress: 100,
+          expiresAt: job.expiresAt,
+          module: job.result,
+          metrics: job.metrics,
+          deletedFromServer: !retainUntilAck
+        };
+
+        // Immediately purge temporary server copy on fetch unless client uses two-phase ack
+        if (!retainUntilAck) {
+          tempReadingStore.delete(job.jobId);
+        }
+
+        return res.json(payload);
+      }
+
+      if (job.status === "failed") {
+        const failedPayload = {
+          jobId: job.jobId,
+          status: job.status,
+          stage: job.stage,
+          progress: job.progress,
+          expiresAt: job.expiresAt,
+          error: job.error || "Reading module generation failed.",
+          errorCode: job.errorCode || "GENERATION_FAILED",
+          errorStatus: job.errorStatus || 500,
+          retryable: job.retryable !== false
+        };
+        // Clean up failed staging record once delivered
+        tempReadingStore.delete(job.jobId);
+        return res.json(failedPayload);
+      }
+
+      return res.json({
+        jobId: job.jobId,
+        status: job.status,
+        stage: job.stage,
+        progress: job.progress,
+        createdAt: job.createdAt,
+        updatedAt: job.updatedAt,
+        expiresAt: job.expiresAt,
+        queue: readingJobRunner.getQueueMetrics()
+      });
+    } catch (err: any) {
+      console.error("[ReadingModule Status/Fetch Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to retrieve reading module status." });
+    }
+  });
+
+  // 4. Explicit deletion/acknowledgment after client commits completed module to on-device IndexedDB
+  app.delete("/api/reading-modules/:jobId", standardApiLimiter, async (req, res) => {
+    try {
+      const authUser = await verifyAuthUser(req);
+      if (!authUser) {
+        return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
+      }
+
+      const { jobId } = req.params;
+      if (!jobId || !/^rmj_[a-zA-Z0-9-]+$/.test(jobId)) {
+        return res.status(400).json({ error: "Invalid jobId format." });
+      }
+
+      const job = tempReadingStore.get(jobId);
+      if (!job) {
+        return res.json({ jobId, deleted: true, alreadyPurged: true });
+      }
+
+      if (job.userId !== authUser.uid && !isServerAdmin(authUser)) {
+        return res.status(403).json({ error: "Forbidden: Cannot delete another user's reading job." });
+      }
+
+      tempReadingStore.delete(jobId);
+      return res.json({ jobId, deleted: true });
+    } catch (err: any) {
+      console.error("[ReadingModule Ack/Delete Error]:", err?.message || err);
+      return res.status(500).json({ error: "Failed to delete temporary reading module." });
+    }
+  });
+
+  // =========================================================================
   // STAGE C: BATCHED DIFFICULT VOCABULARY RESOLUTION ENDPOINT
   // =========================================================================
   app.post("/api/ai/vocab-batch", aiEndpointLimiter, async (req, res) => {
@@ -2814,7 +4091,7 @@ Respond strictly with valid JSON adhering to this schema:
   // Handle CORS preflight for all /api endpoints
   app.options("/api/*", (_req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
     res.status(204).end();
   });
@@ -2842,23 +4119,310 @@ Respond strictly with valid JSON adhering to this schema:
     next(err);
   });
 
-  // Vite integration and static asset hosting
+  // =========================================================================
+  // SEO, GEO, MARKDOWN MIRRORS & READ-ONLY MCP SERVER CARD DISCOVERY ROUTES
+  // =========================================================================
+  const getCanonicalBase = () =>
+    (process.env.APP_URL || BUSINESS_INFO.defaultDomain || "https://talkybean.com").replace(/\/+$/, "");
+
+  const getContactEmailLine = () => {
+    const activeEmail = getPublicContactEmail();
+    return activeEmail
+      ? `- **Direct Business Email:** ${activeEmail}`
+      : `- **Direct Business Email:** ${BUSINESS_INFO.contactEmailPlaceholderLabel}`;
+  };
+
+  const escapeHtmlAttr = (str: string) =>
+    str
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+
+  const setDiscoveryLinkHeader = (res: express.Response, reqPath: string, canonicalBase: string) => {
+    const mode = resolveSeoRouteFromPath(reqPath);
+    const cfg = ROUTE_SEO_MAP[mode] || ROUTE_SEO_MAP.app;
+    const links = [
+      `<${canonicalBase}/llms.txt>; rel="alternate"; type="text/markdown"; title="LLMs Index"`,
+      `<${canonicalBase}${cfg.markdownAlternate}>; rel="alternate"; type="text/markdown"; title="Markdown Mirror"`,
+      `<${canonicalBase}/.well-known/mcp/server-card.json>; rel="describedby"; type="application/json"; title="MCP Server Card"`
+    ];
+    res.setHeader("Link", links.join(", "));
+  };
+
+  const injectRouteSeoHtml = (html: string, reqPath: string, canonicalBase: string): string => {
+    const mode = resolveSeoRouteFromPath(reqPath);
+    const cfg = ROUTE_SEO_MAP[mode] || ROUTE_SEO_MAP.app;
+    const canonicalUrl = `${canonicalBase}${cfg.path}`;
+    const logoUrl = `${canonicalBase}${BUSINESS_INFO.logoPath}`;
+    const safeTitle = escapeHtmlAttr(cfg.title);
+    const safeDesc = escapeHtmlAttr(cfg.description);
+    const safeRobots = escapeHtmlAttr(cfg.robots);
+
+    let out = html
+      .replace(/https:\/\/talkybean\.com/g, canonicalBase)
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+      .replace(
+        /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+        `<meta name="description" content="${safeDesc}" />`
+      )
+      .replace(
+        /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
+        `<meta name="robots" content="${safeRobots}" />`
+      )
+      .replace(
+        /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
+        `<link rel="canonical" href="${canonicalUrl}" />`
+      )
+      .replace(
+        /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:title" content="${safeTitle}" />`
+      )
+      .replace(
+        /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:description" content="${safeDesc}" />`
+      )
+      .replace(
+        /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:url" content="${canonicalUrl}" />`
+      )
+      .replace(
+        /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:image" content="${logoUrl}" />`
+      )
+      .replace(
+        /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
+        `<meta name="twitter:title" content="${safeTitle}" />`
+      )
+      .replace(
+        /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
+        `<meta name="twitter:description" content="${safeDesc}" />`
+      )
+      .replace(
+        /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
+        `<meta name="twitter:image" content="${logoUrl}" />`
+      );
+
+    // Enrich embedded JSON-LD @graph dynamically with active business email, sameAs, and route-specific page schema
+    const ldJsonRegex = /<script\s+type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/i;
+    const match = out.match(ldJsonRegex);
+    if (match && match[1]) {
+      try {
+        const parsed = JSON.parse(match[1]);
+        if (parsed && Array.isArray(parsed["@graph"])) {
+          const activeEmail = getPublicContactEmail();
+          const orgNode = parsed["@graph"].find((n: any) => n?.["@type"] === "Organization");
+          if (orgNode) {
+            if (BUSINESS_INFO.sameAs.length > 0) {
+              orgNode.sameAs = [...BUSINESS_INFO.sameAs];
+            }
+            if (activeEmail) {
+              if (Array.isArray(orgNode.contactPoint) && orgNode.contactPoint[0]) {
+                orgNode.contactPoint[0].email = activeEmail;
+              } else if (orgNode.contactPoint && typeof orgNode.contactPoint === "object") {
+                orgNode.contactPoint.email = activeEmail;
+              }
+            }
+          }
+          if (mode === "about" || mode === "contact" || mode === "terms" || mode === "privacy" || mode === "landing") {
+            parsed["@graph"].push({
+              "@type": cfg.schemaPageType,
+              "@id": `${canonicalUrl}#webpage`,
+              url: canonicalUrl,
+              name: cfg.title,
+              description: cfg.description,
+              isPartOf: { "@id": `${canonicalBase}/#website` },
+              about: { "@id": `${canonicalBase}/#organization` }
+            });
+          }
+          out = out.replace(
+            ldJsonRegex,
+            `<script type="application/ld+json" id="talkybean-jsonld">\n${JSON.stringify(parsed, null, 2)}\n    </script>`
+          );
+        }
+      } catch {
+        // Keep base JSON-LD intact if parsing fails
+      }
+    }
+
+    return out;
+  };
+
+  // Dedicated SEO & AI Crawler indexing endpoints (/robots.txt, /sitemap.xml, /llms.txt, /llms-full.txt)
+  const serveCrawlDocument = (filename: string, contentType: string) => {
+    return (_req: express.Request, res: express.Response) => {
+      const candidatePaths = [
+        path.join(process.cwd(), "public", filename),
+        path.join(process.cwd(), "dist", filename),
+      ];
+      const existingPath = candidatePaths.find((p) => fs.existsSync(p));
+      if (!existingPath) {
+        return res.status(404).type("text/plain; charset=utf-8").send("Not Found");
+      }
+      try {
+        const canonicalBase = getCanonicalBase();
+        const raw = fs.readFileSync(existingPath, "utf8");
+        const rendered = raw
+          .replace(/https:\/\/talkybean\.com/g, canonicalBase)
+          .replace(/\{\{CONTACT_EMAIL_LINE\}\}/g, getContactEmailLine());
+        res.setHeader("Content-Type", contentType);
+        res.setHeader("Cache-Control", "public, max-age=3600");
+        return res.status(200).send(rendered);
+      } catch (err) {
+        console.error(`[SEO Route Error] Failed serving ${filename}:`, err);
+        return res.status(500).type("text/plain; charset=utf-8").send("Internal Server Error");
+      }
+    };
+  };
+
+  app.get("/robots.txt", spaStaticLimiter, serveCrawlDocument("robots.txt", "text/plain; charset=utf-8"));
+  app.get("/sitemap.xml", spaStaticLimiter, serveCrawlDocument("sitemap.xml", "application/xml; charset=utf-8"));
+  app.get("/llms.txt", spaStaticLimiter, serveCrawlDocument("llms.txt", "text/markdown; charset=utf-8"));
+  app.get("/llms-full.txt", spaStaticLimiter, serveCrawlDocument("llms-full.txt", "text/markdown; charset=utf-8"));
+
+  // Dynamic AI-Readable Markdown Mirrors for Key Public Pages
+  const sendMarkdown = (res: express.Response, markdown: string) => {
+    res.setHeader("Content-Type", "text/markdown; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.status(200).send(markdown);
+  };
+
+  app.get("/about.md", spaStaticLimiter, (_req, res) => {
+    const base = getCanonicalBase();
+    const langLines = SUPPORTED_LANGUAGES.map((l) => {
+      const range =
+        l.levels.length > 0
+          ? `${l.levels[0].label}–${l.levels[l.levels.length - 1].label}`
+          : "All levels";
+      return `- **${l.name} (${l.nativeName})**: ${l.framework} (${range})`;
+    }).join("\n");
+    const md = `# About ${BUSINESS_INFO.name}\n\n> ${BUSINESS_INFO.tagline}\n\n- **Canonical URL:** ${base}/about\n- **Category:** ${BUSINESS_INFO.category}\n- **Target Audience:** Adult learners (${BUSINESS_INFO.minimumAge}+)\n- **Country of Operation:** ${BUSINESS_INFO.country}\n- **Operator Status:** ${BUSINESS_INFO.legalEntityNote}\n\n## Mission\n${BUSINESS_INFO.name} helps adult learners build real spoken fluency across ${SUPPORTED_LANGUAGES.length} global languages using real-time AI voice roleplays, 40% goal-personalized Reading & Listening modules, and structured exam preparation.\n\n## Supported Languages & Exam Frameworks\n${langLines}\n\n## Compliance & Privacy\n- Aligned with India's Digital Personal Data Protection (DPDP) Act, 2023 and IT Rules, 2021.\n- Transparent 18% GST billing disclosures.\n- Strictly an educational language-learning platform (not SEBI-regulated financial advisory and not an online money-gaming or wagering service under PROGA 2025).\n- Single-user data isolation enforced across Firestore, Storage, and backend APIs.\n\n## Related Pages\n- [Overview](${base}/landing.md)\n- [Contact & Support](${base}/contact.md)\n- [Privacy Policy](${base}/privacy.md)\n- [Terms of Service](${base}/terms.md)\n`;
+    return sendMarkdown(res, md);
+  });
+
+  app.get("/contact.md", spaStaticLimiter, (_req, res) => {
+    const base = getCanonicalBase();
+    const md = `# Contact & Support – ${BUSINESS_INFO.name}\n\n- **Canonical URL:** ${base}/contact\n- **Primary Active Support Channel:** ${BUSINESS_INFO.supportPortalName} (${BUSINESS_INFO.supportPortalLocation})\n${getContactEmailLine()}\n- **Grievance Acknowledgement SLA:** ${BUSINESS_INFO.grievanceAcknowledgementSla}\n- **Grievance Resolution SLA:** ${BUSINESS_INFO.grievanceResolutionSla}\n- **Self-Service Account Deletion:** ${base}/delete-account\n- **Operator Note:** ${BUSINESS_INFO.legalEntityNote}\n\n## Related Pages\n- [About ${BUSINESS_INFO.name}](${base}/about.md)\n- [Privacy Policy](${base}/privacy.md)\n- [Terms of Service](${base}/terms.md)\n`;
+    return sendMarkdown(res, md);
+  });
+
+  app.get("/landing.md", spaStaticLimiter, (_req, res) => {
+    const base = getCanonicalBase();
+    const md = `# ${BUSINESS_INFO.name} – ${BUSINESS_INFO.tagline}\n\n- **Canonical URL:** ${base}/landing\n- **App URL:** ${base}/\n- **Free Trial:** 14-day risk-free Talky Bean Pro trial (no credit card required, 18+ adults)\n- **Core Features:** Real-Time AI Talking Partner, 50+ Roleplays, 40% Personal-Goal Custom Reading & Listening Modules, Adaptive CEFR/Exam Practice, Personal Vocabulary Vault, and On-Device Speech Recognition.\n- **Supported Languages (${SUPPORTED_LANGUAGES.length}):** ${SUPPORTED_LANGUAGES.map((l) => `${l.name} (${l.framework})`).join(", ")}.\n\n## Discover More\n- [Full AI Knowledge Base](${base}/llms-full.txt)\n- [About](${base}/about.md)\n- [Contact](${base}/contact.md)\n- [Privacy Policy](${base}/privacy.md)\n- [Terms of Service](${base}/terms.md)\n`;
+    return sendMarkdown(res, md);
+  });
+
+  const renderLegalMarkdown = (doc: typeof TERMS_AND_CONDITIONS, canonicalPath: string) => {
+    const base = getCanonicalBase();
+    const body = doc.sections
+      .map((s) => `## ${s.heading}\n\n${s.content.trim()}`)
+      .join("\n\n---\n\n");
+    return `# ${doc.title} – ${BUSINESS_INFO.name}\n\n- **Canonical URL:** ${base}${canonicalPath}\n- **Effective Date:** ${doc.effectiveDate}\n- **Last Updated:** ${doc.lastUpdated}\n${getContactEmailLine()}\n\n${body}\n`;
+  };
+
+  app.get("/terms.md", spaStaticLimiter, (_req, res) => {
+    return sendMarkdown(res, renderLegalMarkdown(TERMS_AND_CONDITIONS, "/terms"));
+  });
+
+  app.get("/privacy.md", spaStaticLimiter, (_req, res) => {
+    return sendMarkdown(res, renderLegalMarkdown(PRIVACY_POLICY, "/privacy"));
+  });
+
+  // Read-Only MCP Server Card Discovery Endpoints (SEP-2127 Schema)
+  const serveMcpServerCard = (_req: express.Request, res: express.Response) => {
+    const base = getCanonicalBase();
+    const activeEmail = getPublicContactEmail();
+    const card = {
+      $schema: "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+      name: "com.talkybean.public-discovery",
+      title: `${BUSINESS_INFO.name} Public Discovery Card`,
+      version: "1.0.0",
+      description:
+        "Read-only public discovery metadata for Talky Bean, an adult (18+) AI Voice Coach and language fluency platform supporting 11 global languages. Interactive user APIs require per-user Firebase authentication.",
+      iconUrl: `${base}${BUSINESS_INFO.logoPath}`,
+      documentationUrl: `${base}/llms-full.txt`,
+      _meta: {
+        mode: "read-only-discovery",
+        interactiveToolsAvailable: false,
+        authenticationRequiredForAppApis: true,
+        organization: {
+          name: BUSINESS_INFO.name,
+          url: base,
+          country: BUSINESS_INFO.country,
+          category: BUSINESS_INFO.category,
+          contactPage: `${base}/contact`,
+          ...(activeEmail ? { email: activeEmail } : {}),
+          ...(BUSINESS_INFO.sameAs.length > 0 ? { sameAs: BUSINESS_INFO.sameAs } : {})
+        },
+        discoveryResources: {
+          llmsIndex: `${base}/llms.txt`,
+          llmsFull: `${base}/llms-full.txt`,
+          sitemap: `${base}/sitemap.xml`,
+          robots: `${base}/robots.txt`,
+          markdownMirrors: {
+            landing: `${base}/landing.md`,
+            about: `${base}/about.md`,
+            contact: `${base}/contact.md`,
+            terms: `${base}/terms.md`,
+            privacy: `${base}/privacy.md`
+          }
+        }
+      }
+    };
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    return res.status(200).json(card);
+  };
+
+  app.get("/.well-known/mcp/server-card.json", spaStaticLimiter, serveMcpServerCard);
+  app.get("/.well-known/mcp.json", spaStaticLimiter, serveMcpServerCard);
+
+  // Vite integration and static asset hosting with server-side per-route SEO injection
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
     });
+
+    const devPublicRoutes = ["/", "/landing", "/about", "/contact", "/terms", "/privacy", "/delete-account"];
+    app.get(devPublicRoutes, spaStaticLimiter, async (req, res, next) => {
+      try {
+        const indexPath = path.join(process.cwd(), "index.html");
+        const canonicalBase = getCanonicalBase();
+        const rawHtml = fs.readFileSync(indexPath, "utf-8");
+        const seoHtml = injectRouteSeoHtml(rawHtml, req.path, canonicalBase);
+        const transformedHtml = await vite.transformIndexHtml(req.originalUrl, seoHtml);
+        setDiscoveryLinkHeader(res, req.path, canonicalBase);
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache");
+        return res.status(200).send(transformedHtml);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        return next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
+    const distIndexPath = path.join(distPath, 'index.html');
+    const cachedDistIndexHtml = fs.existsSync(distIndexPath)
+      ? fs.readFileSync(distIndexPath, "utf-8")
+      : null;
+
     app.use(express.static(distPath, {
       maxAge: '1y',
       immutable: true,
       index: false
     }));
     app.get('*', spaStaticLimiter, (req, res) => {
+      const canonicalBase = getCanonicalBase();
+      setDiscoveryLinkHeader(res, req.path, canonicalBase);
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      const baseHtml = cachedDistIndexHtml || fs.readFileSync(distIndexPath, "utf-8");
+      const injectedHtml = injectRouteSeoHtml(baseHtml, req.path, canonicalBase);
+      res.status(200).send(injectedHtml);
     });
   }
 

@@ -3,17 +3,225 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Talky Bean</title>
-    <meta name="description" content="A professional AI language learning companion for global exams and total fluency practice across multiple languages." />
-    <meta property="og:title" content="Talky Bean" />
-    <meta property="og:description" content="A professional AI language learning companion for global exams and total fluency practice across multiple languages." />
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Smokum&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <title>Talky Bean – AI Voice Coach &amp; Global Language Fluency</title>
+    <meta
+      name="description"
+      content="Practice real spoken fluency across 11 languages with Talky Bean's AI voice partner, 40% goal-personalized reading &amp; listening modules, and exam prep (18+)."
+    />
+    <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
+    <meta name="author" content="Talky Bean" />
+    <meta name="theme-color" content="#FF6B2B" />
+    <link rel="icon" type="image/svg+xml" href="/brand-logo.svg" />
+    <link rel="canonical" href="https://talkybean.com/" />
+    <link rel="alternate" type="text/markdown" href="/llms.txt" title="Talky Bean LLM Summary" />
+    <link rel="alternate" type="text/markdown" href="/llms-full.txt" title="Talky Bean Extended LLM Reference" />
+
+    <!-- OpenGraph Social Metadata -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Talky Bean" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content="https://talkybean.com/" />
+    <meta property="og:title" content="Talky Bean – AI Voice Coach &amp; Global Language Fluency" />
+    <meta
+      property="og:description"
+      content="Practice real spoken fluency across 11 languages with Talky Bean's AI voice partner, 40% goal-personalized reading &amp; listening modules, and exam prep (18+)."
+    />
+    <meta property="og:image" content="https://talkybean.com/brand-logo.svg" />
+
+    <!-- Twitter / X Social Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Talky Bean – AI Voice Coach &amp; Global Language Fluency" />
+    <meta
+      name="twitter:description"
+      content="Practice real spoken fluency across 11 languages with Talky Bean's AI voice partner, 40% goal-personalized reading &amp; listening modules, and exam prep (18+)."
+    />
+    <meta name="twitter:image" content="https://talkybean.com/brand-logo.svg" />
+
+    <!-- Structured Data (JSON-LD): Organization, WebSite, SoftwareApplication & FAQPage -->
+    <script type="application/ld+json" id="talkybean-jsonld">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://talkybean.com/#organization",
+            "name": "Talky Bean",
+            "alternateName": "Talky Bean AI Voice Coach",
+            "url": "https://talkybean.com/",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://talkybean.com/brand-logo.svg",
+              "width": 512,
+              "height": 512
+            },
+            "image": "https://talkybean.com/brand-logo.svg",
+            "description": "Talky Bean is an India-operated educational technology (EdTech) software venture building AI-powered spoken language fluency and exam preparation tools exclusively for adult learners (18+).",
+            "foundingLocation": {
+              "@type": "Country",
+              "name": "India"
+            },
+            "areaServed": "Worldwide",
+            "contactPoint": {
+              "@type": "ContactPoint",
+              "contactType": "customer support",
+              "availableLanguage": ["English"],
+              "url": "https://talkybean.com/contact"
+            },
+            "sameAs": []
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://talkybean.com/#website",
+            "name": "Talky Bean",
+            "url": "https://talkybean.com/",
+            "publisher": {
+              "@id": "https://talkybean.com/#organization"
+            },
+            "inLanguage": "en"
+          },
+          {
+            "@type": ["SoftwareApplication", "WebApplication"],
+            "@id": "https://talkybean.com/#software",
+            "name": "Talky Bean",
+            "alternateName": "Talky Bean AI Voice Coach",
+            "url": "https://talkybean.com/",
+            "applicationCategory": "EducationalApplication",
+            "applicationSubCategory": "Language Learning & Exam Preparation",
+            "operatingSystem": "Web, Android, iOS",
+            "isAccessibleForFree": true,
+            "publisher": {
+              "@id": "https://talkybean.com/#organization"
+            },
+            "audience": {
+              "@type": "PeopleAudience",
+              "suggestedMinAge": 18,
+              "audienceType": "Adult language learners (18+)"
+            },
+            "inLanguage": [
+              "de",
+              "fr",
+              "es",
+              "it",
+              "pt",
+              "zh",
+              "ko",
+              "ja",
+              "ru",
+              "ga",
+              "fi"
+            ],
+            "description": "AI-powered voice coach and multilingual fluency platform for adult learners (18+) covering 11 languages (German, French, Spanish, Italian, Portuguese, Mandarin Chinese, Korean, Japanese, Russian, Irish, and Finnish) with real-time AI speaking partners, 40% goal-personalized reading and listening modules, grammar drills, and vocabulary tracking.",
+            "featureList": [
+              "Real-Time AI Voice Talking Partners across 50+ practical roleplay scenarios",
+              "40% Personal-Goal Personalized Reading and Listening Comprehension Modules",
+              "Global Proficiency Exam Practice (CEFR, DELF, DELE, CILS, CAPLE, HSK 3.0, TOPIK, JLPT, TORFL, TEG, YKI)",
+              "Native Fluency Mirror with pronunciation, cadence, and grammar scoring",
+              "Interactive Reading Passages with Tap-to-Translate Offline & Hybrid Dictionaries",
+              "Smart Vocabulary Vault and Structured Grammar Lab",
+              "Referral Discount Program offering up to 100% off base monthly Pro subscriptions"
+            ],
+            "offers": [
+              {
+                "@type": "Offer",
+                "name": "14-Day Free Trial",
+                "price": "0",
+                "priceCurrency": "INR",
+                "description": "14-day risk-free full Talky Bean Pro trial with no credit card required."
+              },
+              {
+                "@type": "Offer",
+                "name": "Talky Bean Pro Monthly Subscription",
+                "price": "500",
+                "priceCurrency": "INR",
+                "description": "Monthly Pro subscription in India (₹500/month + applicable 18% GST; localized international pricing available on Web, Android, and iOS)."
+              }
+            ],
+            "termsOfService": "https://talkybean.com/terms",
+            "privacyPolicy": "https://talkybean.com/privacy"
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://talkybean.com/#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "How does Talky Bean help me speak fluently?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Talky Bean combines a real-time AI voice conversation partner with instant pronunciation feedback, native fluency analysis, and 50+ real-world roleplay scenarios so adult learners practice active speaking rather than passive multiple-choice drills."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Which languages and global exams does Talky Bean support?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Talky Bean supports 11 world languages aligned to global proficiency frameworks: German (CEFR A1-C1), French (DELF), Spanish (DELE), Italian (CILS), Portuguese (CAPLE), Mandarin Chinese (HSK 3.0), Korean (TOPIK), Japanese (JLPT N5-N1), Russian (TORFL/TRKI), Irish (TEG), and Finnish (YKI)."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do Personal Learning Goals customize my Reading and Listening modules?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "When you share your personal learning goals in Settings, Talky Bean prioritizes them at the top of your learner profile so 40% of newly generated Reading and Listening module content—including passages, audio scripts, vocabulary, and comprehension questions—directly matches your stated topic or goal."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Is there a free trial and how much does Talky Bean Pro cost?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "New users receive a 14-day risk-free Talky Bean Pro trial with no credit card required. Talky Bean Pro is ₹500/month plus applicable 18% GST in India (with localized pricing globally), and Pro members can unlock up to 100% off their base subscription through active paying referrals."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can I use Talky Bean on mobile devices and how is my privacy protected in India?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Talky Bean works on Web, Android, and iOS. Exclusively built for adult learners (18+), it processes voice input via on-device speech recognition without storing permanent raw audio, enforces strict per-user data isolation, complies with India's DPDP Act 2023 and IT Rules 2021, and provides instant self-service account deletion at /delete-account."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Smokum&family=Plus+Jakarta+Sans:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <main style="max-width: 780px; margin: 2rem auto; padding: 1.5rem; font-family: system-ui, sans-serif; line-height: 1.6;">
+        <h1>Talky Bean – AI Voice Coach &amp; Global Language Fluency</h1>
+        <p>
+          Talky Bean is an educational technology (EdTech) AI language learning platform exclusively for adult learners (18+).
+          Practice real spoken fluency, 40% personal-goal customized reading and listening modules, grammar drills, and vocabulary
+          across 11 languages: German (CEFR), French (DELF), Spanish (DELE), Italian (CILS), Portuguese (CAPLE), Mandarin Chinese (HSK 3.0),
+          Korean (TOPIK), Japanese (JLPT), Russian (TORFL/TRKI), Irish (TEG), and Finnish (YKI).
+        </p>
+        <p>
+          Operated in India as an independent educational software venture (corporate &amp; MSME registration pending).
+          Support and grievance redressal are available via the authenticated In-App Help &amp; Support Portal (24-hour acknowledgement,
+          15-day resolution); official business email will be published on the Contact page once domain mailbox setup is complete.
+          Talky Bean is strictly an educational platform—neither a SEBI-regulated financial advisor nor an online gaming/wagering platform under PROGA 2025.
+        </p>
+        <nav aria-label="Public Trust and Legal Links">
+          <a href="/landing">Product Overview</a> |
+          <a href="/about">About Talky Bean</a> |
+          <a href="/contact">Contact &amp; Support</a> |
+          <a href="/terms">Terms of Service</a> |
+          <a href="/privacy">Privacy Policy</a> |
+          <a href="/delete-account">Delete Account</a> |
+          <a href="/llms.txt">LLMs.txt</a> |
+          <a href="/llms-full.txt">Extended AI Reference</a>
+        </nav>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

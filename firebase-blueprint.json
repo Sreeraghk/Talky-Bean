@@ -114,9 +114,29 @@
         "displayName": { "type": "string" },
         "createdAt": { "type": "number" },
         "lastLoginAt": { "type": "number" },
-        "fileCount": { "type": "number" }
+        "fileCount": { "type": "number" },
+        "personalLearningGoals": { "type": "string", "maxLength": 1500 },
+        "personalGoalsAssessment": { "type": "string", "maxLength": 1500 },
+        "personalGoalsPriority": { "type": "string", "enum": ["top"] },
+        "personalGoalsUpdatedAt": { "type": "number" }
       },
       "required": ["uid", "email"]
+    },
+    "PersonalLearningGoal": {
+      "title": "PersonalLearningGoal",
+      "description": "Top-level user personal learning goals prioritized across reading and listening module generation (40% content mandate)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "goals": { "type": "string", "maxLength": 1500 },
+        "aiAssessment": { "type": "string", "maxLength": 1500 },
+        "priority": { "type": "string", "enum": ["top"] },
+        "personalizationWeight": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["userId", "goals", "priority", "personalizationWeight", "updatedAt"]
     },
     "UserFile": {
       "title": "UserFile",
@@ -146,9 +166,114 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["speed", "autoMicOnDelay", "updatedAt"]
+    },
+    "ReferralTreeNode": {
+      "title": "ReferralTreeNode",
+      "description": "Server-authoritative genealogy tree node linking customer ID, user referral code, parent referral code, and referred child branches",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string" },
+        "customer_id": { "type": "string" },
+        "provider_customer_id": { "type": "string" },
+        "email": { "type": "string" },
+        "display_name": { "type": "string" },
+        "referral_code": { "type": "string" },
+        "parent_user_id": { "type": "string" },
+        "parent_customer_id": { "type": "string" },
+        "parent_referral_code": { "type": "string" },
+        "tree_depth": { "type": "number" },
+        "subscription_status": { "type": "string" },
+        "effective_discount_pct": { "type": "number" },
+        "total_children_count": { "type": "number" },
+        "active_children_count": { "type": "number" },
+        "registered_at": { "type": "number" },
+        "updated_at": { "type": "number" }
+      },
+      "required": ["user_id", "customer_id", "referral_code", "subscription_status"]
+    },
+    "ReferralTreeEvent": {
+      "title": "ReferralTreeEvent",
+      "description": "Immutable append-only lifecycle audit log for registration, referral linking, payment start, payment activation, cancellation, and payment decline",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "event_type": { "type": "string" },
+        "timestamp": { "type": "number" },
+        "user_id": { "type": "string" },
+        "customer_id": { "type": "string" },
+        "user_referral_code": { "type": "string" },
+        "parent_user_id": { "type": "string" },
+        "parent_customer_id": { "type": "string" },
+        "parent_referral_code": { "type": "string" },
+        "subscription_status": { "type": "string" },
+        "provider": { "type": "string" },
+        "notes": { "type": "string" }
+      },
+      "required": ["id", "event_type", "timestamp", "user_id", "customer_id"]
+    },
+    "SupportChatArchive": {
+      "title": "SupportChatArchive",
+      "description": "AES-256-GCM encrypted and gzip-compressed AI customer support chat transcript retained for 6 months (180 days)",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "userId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "userDisplayName": { "type": "string" },
+        "status": { "type": "string" },
+        "warningCount": { "type": "number" },
+        "messageCount": { "type": "number" },
+        "encryptionAlgo": { "type": "string" },
+        "ivBase64": { "type": "string" },
+        "authTagBase64": { "type": "string" },
+        "ciphertextBase64": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" },
+        "retainUntil": { "type": "number" }
+      },
+      "required": ["sessionId", "userId", "customerId", "status", "retainUntil"]
+    },
+    "SupportUserModeration": {
+      "title": "SupportUserModeration",
+      "description": "Cumulative per-user improper usage strike ledger and historical misuse activity records",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "improperUsageCount": { "type": "number" },
+        "lastIncidentAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["userId", "customerId", "improperUsageCount"]
+    },
+    "SupportAbuseIncident": {
+      "title": "SupportAbuseIncident",
+      "description": "Admin alert report generated when a user reaches 3 or more improper usage instances, containing AI-generated conversation and history summaries",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "improperUsageCountAtTrigger": { "type": "number" },
+        "triggerCategory": { "type": "string" },
+        "aiConversationDraftSummary": { "type": "string" },
+        "aiTriggerIncidentSummary": { "type": "string" },
+        "aiPastMaliciousActivitySummary": { "type": "string" },
+        "reviewStatus": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "userId", "sessionId", "improperUsageCountAtTrigger", "createdAt"]
     }
   },
   "firestore": {
+    "/personal_learning_goals/{userId}": {
+      "schema": "PersonalLearningGoal",
+      "description": "Top-level personal learning goals per user prioritized at the top of the database for 40% personalized reading and listening module generation"
+    },
     "/users/{userId}": {
       "schema": "UserRecord",
       "description": "User profile index record accessible by user and admin"
@@ -192,6 +317,26 @@
     "/used_device_trials/{deviceId}": {
       "schema": "DeviceTrial",
       "description": "Ensures hardware identifiers cannot register multiple standard 1-week free trials"
+    },
+    "/referral_tree_nodes/{userId}": {
+      "schema": "ReferralTreeNode",
+      "description": "Server-authoritative genealogy tree branch record per customer (admin-only access)"
+    },
+    "/referral_tree_events/{eventId}": {
+      "schema": "ReferralTreeEvent",
+      "description": "Immutable audit log of registration, referral linking, payment start, activation, cancellation, and decline events (admin-only access)"
+    },
+    "/support_chat_archives/{sessionId}": {
+      "schema": "SupportChatArchive",
+      "description": "AES-256-GCM encrypted and gzip-compressed customer support chatbot transcripts retained for 6 months (admin-only access)"
+    },
+    "/support_user_moderation/{userId}": {
+      "schema": "SupportUserModeration",
+      "description": "Cumulative improper usage count and past misuse activity log per user (admin-only access)"
+    },
+    "/support_abuse_incidents/{incidentId}": {
+      "schema": "SupportAbuseIncident",
+      "description": "Escalated admin abuse notifications and AI summaries triggered when a user reaches 3+ improper usage strikes (admin-only access)"
     }
   }
 }

@@ -7,10 +7,28 @@ import { platformService } from './PlatformService';
 export const API_ENDPOINTS = {
   AI_GENERATE_CONTENT: '/api/ai/generateContent',
   AI_GENERATE_CONTENT_STREAM: '/api/ai/generateContentStream',
+  READING_MODULES_GENERATE: '/api/reading-modules/generate',
+  READING_MODULES_BASE: '/api/reading-modules',
+  READING_MODULES_PENDING: '/api/reading-modules/jobs/pending',
   PAYMENTS_DODO_CHECKOUT: '/api/payments/dodo/checkout',
   PAYMENTS_DODO_WEBHOOK: '/api/payments/dodo/webhook',
   PAYMENTS_SUBSCRIPTION_STATUS: '/api/payments/subscription-status',
+  PAYMENTS_CANCEL_SUBSCRIPTION: '/api/payments/cancel-subscription',
   PAYMENTS_COMPLIANCE_REPORT: '/api/payments/compliance-report',
+  USER_SYNC_REGISTRATION: '/api/user/sync-registration',
+  USER_PERSONAL_GOALS: '/api/user/personal-goals',
+  REFERRALS_SUMMARY: '/api/referrals/summary',
+  REFERRALS_BIND: '/api/referrals/bind',
+  REFERRALS_PREVIEW_CHECKOUT: '/api/referrals/preview-checkout',
+  ADMIN_REFERRAL_TREE: '/api/admin/referral-tree',
+  SUPPORT_CHAT_SESSION: '/api/support-chat/session',
+  SUPPORT_CHAT_MESSAGE: '/api/support-chat/message',
+  ADMIN_SUPPORT_CHATS_OVERVIEW: '/api/admin/support-chats/overview',
+  ADMIN_SUPPORT_CHATS_BASE: '/api/admin/support-chats',
+  NOTIFICATIONS_LIST: '/api/notifications',
+  NOTIFICATIONS_MARK_READ: '/api/notifications/mark-read',
+  REALTIME_TICKET: '/api/realtime/ticket',
+  REALTIME_EVENTS: '/api/realtime/events',
   HEALTH: '/api/health',
 } as const;
 
@@ -99,16 +117,34 @@ export class ApiService {
   /**
    * Initializes a Dodo Payments checkout session through the secure server endpoint
    */
-  static async createCheckoutSession(planId: string): Promise<{
+  static async createCheckoutSession(
+    planId: string,
+    options?: { referralCode?: string; deviceFingerprint?: string }
+  ): Promise<{
     checkoutUrl?: string;
     subscriptionId?: string;
     isSandbox?: boolean;
     environment?: string;
     metadata?: any;
+    billingBreakdown?: {
+      currency: string;
+      base_amount: number;
+      discount_pct: number;
+      discount_amount: number;
+      discounted_base: number;
+      tax_rate_pct: number;
+      tax_amount: number;
+      platform_fee: number;
+      net_payable: number;
+    };
   }> {
     const response = await this.fetch(API_ENDPOINTS.PAYMENTS_DODO_CHECKOUT, {
       method: 'POST',
-      body: JSON.stringify({ planId })
+      body: JSON.stringify({
+        planId,
+        referralCode: options?.referralCode,
+        deviceFingerprint: options?.deviceFingerprint
+      })
     });
 
     if (!response.ok) {

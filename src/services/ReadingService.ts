@@ -1,5 +1,5 @@
-import { Type } from "@google/genai";
 import { AiService } from "./AiService";
+import { ApiService, API_ENDPOINTS } from "./ApiService";
 import { ReadingModule, ReadingExercise, ReadingQuestion, LanguageLevel } from "../types";
 import { getPremadeFallbackPassage, extractDictionaryVocabulary } from "../data/readingPassages";
 import { getReadingLengthProfile } from "../data/reading/types";
@@ -7,6 +7,23 @@ import { getLanguageConfig } from "../config/languages";
 import { StorageService } from "./StorageService";
 import { NATIVE_LANGUAGE_NAMES } from "./LocalizationService";
 import { DictionaryService } from "./dictionary";
+import { ReadingModuleStorage, PendingReadingJobRecord } from "../lib/readingModuleStorage";
+import { UserService } from "./UserService";
+
+const SCHEMA_TYPE = {
+  OBJECT: "OBJECT",
+  STRING: "STRING",
+  ARRAY: "ARRAY",
+  INTEGER: "INTEGER"
+} as const;
+
+export interface ReadingJobProgressEvent {
+  jobId: string;
+  status: 'queued' | 'processing' | 'completed' | 'failed';
+  stage: string;
+  progress: number;
+  expiresAt?: number;
+}
 
 export class ReadingService {
   private static STORAGE_KEY_PREFIX = 'langeasy_reading_modules_';
@@ -374,12 +391,453 @@ export class ReadingService {
   }
 
   /**
-   * Generates a complete ReadingModule.
-   * Optimizes the generation pipeline:
-   * 1. Generates passage once.
-   * 2. Concurrently executes vocabulary extraction and question generation (Promise.allSettled).
-   * 3. If AI generation fails due to quota/network/outage, seamlessly falls back to precompiled content.
-   * 4. Strictly preserves 401 unauthenticated and 403 age-verification requirements without fallback bypass.
+   * Normalizes vocabulary hints into fast lookup keys (cleaned, verbatim, and multi-word tokens).
+   */
+  private static normalizeVocabularyHints(meanings: Record<string, string>): Record<string, string> {
+    const normalizedHints: Record<string, string> = {};
+    const cleanRegex = /[.,!?:;()„“"»«[\]/|\\—–\s]/g;
+
+    Object.entries(meanings).forEach(([word, translation]) => {
+      const lowerWord = word.toLowerCase().trim();
+      const cleanWord = lowerWord.replace(cleanRegex, '');
+      if (cleanWord && cleanWord.length > 1) {
+        normalizedHints[cleanWord] = translation;
+      }
+      if (lowerWord && lowerWord.length > 1) {
+        normalizedHints[lowerWord] = translation;
+      }
+
+      const parts = lowerWord.split(/\s+/);
+      if (parts.length > 1) {
+        const commonMarkers = new Set([
+          'der', 'die', 'das', 'dem', 'den', 'des', 'ein', 'eine', 'einen', 'einem', 'einer', 'eines', 'und', 'ist', 'sind',
+          'le', 'la', 'les', 'un', 'une', 'des', 'du', 'de', 'et', 'est',
+          'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'y', 'es',
+          'il', 'lo', 'la', 'i', 'gli', 'le', 'un', 'uno', 'una', "un'", 'e', 'è',
+          'o', 'a', 'os', 'as', 'um', 'uma', 'uns', 'umas', 'e', 'é',
+          'the', 'a', 'an', 'and', 'is', 'are', 'to', 'of', 'in', 'on', 'at'
+        ]);
+        parts.forEach(part => {
+          const cleanPart = part.replace(cleanRegex, '').trim();
+          if (cleanPart.length > 2 && !commonMarkers.has(cleanPart)) {
+            if (!normalizedHints[cleanPart]) {
+              normalizedHints[cleanPart] = translation;
+            }
+          }
+        });
+      }
+    });
+
+    return normalizedHints;
+  }
+
+  /**
+   * Enriches a server-generated ReadingModule using the on-device offline dictionary,
+   * lemmatizer, and hybrid Stage C batching so interactive vocabulary tooltips work identically.
+   */
+  static async hydrateServerModuleWithLocalDictionary(
+    rawModule: ReadingModule,
+    language: string,
+    nativeLang?: string
+  ): Promise<ReadingModule> {
+    const passage = rawModule?.exercises?.[0]?.passage || "";
+    if (!passage) return rawModule;
+
+    const targetNative = nativeLang || StorageService.load<string>('native_language', undefined, 'en');
+    let vocabMeanings: Record<string, string> = {};
+    try {
+      vocabMeanings = await DictionaryService.extractPassageVocabulary(
+        passage,
+        language,
+        targetNative,
+        rawModule.level
+      );
+    } catch (err) {
+      console.warn("[ReadingService] Dictionary vocabulary extraction notice:", err);
+    }
+
+    const fallbackTerms = extractDictionaryVocabulary(passage, language, 12, 800);
+    const merged: Record<string, string> = { ...fallbackTerms, ...vocabMeanings };
+    const normalizedHints = this.normalizeVocabularyHints(merged);
+
+    return {
+      ...rawModule,
+      exercises: (rawModule.exercises || []).map((ex) => ({
+        ...ex,
+        vocabularyHints: {
+          ...normalizedHints,
+          ...(ex.vocabularyHints || {})
+        }
+      }))
+    };
+  }
+
+  private static async authenticatedApiFetch(
+    endpoint: string,
+    options: RequestInit = {}
+  ): Promise<Response> {
+    let response = await ApiService.fetch(endpoint, options);
+    if (response.status === 401) {
+      const refreshedHeaders = await ApiService.getAuthHeaders(
+        (options.headers as Record<string, string>) || {},
+        true
+      );
+      if (refreshedHeaders['Authorization']) {
+        response = await fetch(ApiService.getEndpointUrl(endpoint), {
+          ...options,
+          headers: refreshedHeaders
+        });
+      }
+    }
+    return response;
+  }
+
+  /**
+   * Enqueues an asynchronous reading module generation job on the backend (HTTP 202 Accepted).
+   * Persists the returned jobId immediately into on-device IndexedDB for fetch-on-return resilience.
+   */
+  static async enqueueReadingModuleJob(
+    level: LanguageLevel,
+    language: string,
+    moduleNumber: number,
+    customTopic?: string
+  ): Promise<{
+    jobId: string;
+    status: 'queued' | 'processing' | 'completed' | 'failed';
+    stage: string;
+    progress: number;
+    expiresAt: number;
+    deduplicated?: boolean;
+  }> {
+    const nativeLanguage = StorageService.load<string>('native_language', undefined, 'en');
+    const resolvedGoals = await UserService.resolvePersonalGoals().catch(() => ({ goals: '' as string, aiAssessment: undefined as string | undefined }));
+    const response = await this.authenticatedApiFetch(API_ENDPOINTS.READING_MODULES_GENERATE, {
+      method: 'POST',
+      body: JSON.stringify({
+        level,
+        language,
+        moduleNumber,
+        customTopic: customTopic?.trim() || undefined,
+        personalGoals: resolvedGoals.goals || undefined,
+        personalGoalsAssessment: resolvedGoals.aiAssessment || undefined,
+        nativeLanguage
+      })
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const err: any = new Error(data?.error || `Failed to enqueue reading job (HTTP ${response.status})`);
+      err.status = response.status;
+      err.code = data?.code || (response.status === 401 ? 'UNAUTHORIZED' : response.status === 403 && data?.requiresAgeConfirmation ? 'AGE_CONFIRMATION_REQUIRED' : response.status === 429 ? 'RATE_LIMITED' : 'ENQUEUE_ERROR');
+      err.requiresAgeConfirmation = Boolean(data?.requiresAgeConfirmation);
+      throw err;
+    }
+
+    const pendingRecord: PendingReadingJobRecord = {
+      jobId: data.jobId,
+      language,
+      level,
+      moduleNumber,
+      customTopic: customTopic?.trim() || undefined,
+      stage: data.stage || 'queued',
+      progress: data.progress || 5,
+      createdAt: Date.now(),
+      expiresAt: data.expiresAt || (Date.now() + 24 * 60 * 60 * 1000)
+    };
+    await ReadingModuleStorage.savePendingJob(pendingRecord);
+
+    return data;
+  }
+
+  /**
+   * Polls a staged job via GET /api/reading-modules/:jobId.
+   * Uses retainUntilAck=true so the client commits safely to IndexedDB before issuing DELETE cleanup.
+   */
+  static async fetchReadingModuleJob(
+    jobId: string,
+    retainUntilAck = true
+  ): Promise<{
+    jobId: string;
+    status: 'queued' | 'processing' | 'completed' | 'failed';
+    stage: string;
+    progress: number;
+    expiresAt?: number;
+    module?: ReadingModule;
+    metrics?: any;
+    error?: string;
+    errorCode?: string;
+    errorStatus?: number;
+  }> {
+    const query = retainUntilAck ? '?retainUntilAck=true' : '';
+    const response = await this.authenticatedApiFetch(
+      `${API_ENDPOINTS.READING_MODULES_BASE}/${encodeURIComponent(jobId)}${query}`,
+      { method: 'GET' }
+    );
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const err: any = new Error(data?.error || `Failed to fetch reading job (HTTP ${response.status})`);
+      err.status = response.status;
+      err.code = data?.code || (response.status === 404 ? 'JOB_NOT_FOUND_OR_EXPIRED' : 'FETCH_JOB_ERROR');
+      throw err;
+    }
+    return data;
+  }
+
+  /**
+   * Confirms on-device IndexedDB commit and immediately deletes the temporary server buffer copy.
+   */
+  static async acknowledgeAndDeleteServerJob(jobId: string): Promise<void> {
+    try {
+      await this.authenticatedApiFetch(
+        `${API_ENDPOINTS.READING_MODULES_BASE}/${encodeURIComponent(jobId)}`,
+        { method: 'DELETE' }
+      );
+    } catch (err) {
+      console.warn(`[ReadingService] Non-fatal server buffer cleanup notice for ${jobId}:`, err);
+    }
+    await ReadingModuleStorage.removePendingJob(jobId);
+  }
+
+  /**
+   * Fetch-on-return synchronization: checks both local pending jobIds in IndexedDB and the
+   * server's 24-hour buffer list. Any completed module is downloaded, enriched with local
+   * offline dictionary hints, saved permanently to IndexedDB, and deleted from the server buffer.
+   */
+  static async syncPendingJobsOnReturn(
+    onModuleRecovered?: (language: string, module: ReadingModule, jobId: string) => void
+  ): Promise<{ recovered: Array<{ language: string; module: ReadingModule; jobId: string }>; stillPending: PendingReadingJobRecord[] }> {
+    const recovered: Array<{ language: string; module: ReadingModule; jobId: string }> = [];
+    const stillPending: PendingReadingJobRecord[] = [];
+    const seenJobIds = new Set<string>();
+
+    const localPending = await ReadingModuleStorage.getPendingJobs();
+    const candidates: PendingReadingJobRecord[] = [...localPending];
+    localPending.forEach((j) => seenJobIds.add(j.jobId));
+
+    // Also ask server for any completed/active jobs for this signed-in user (e.g., if tab closed immediately after POST)
+    try {
+      const res = await this.authenticatedApiFetch(API_ENDPOINTS.READING_MODULES_PENDING, { method: 'GET' });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({ jobs: [] }));
+        const serverJobs = Array.isArray(data?.jobs) ? data.jobs : [];
+        for (const sj of serverJobs) {
+          if (sj?.jobId && !seenJobIds.has(sj.jobId)) {
+            seenJobIds.add(sj.jobId);
+            const rec: PendingReadingJobRecord = {
+              jobId: sj.jobId,
+              language: sj.language,
+              level: sj.level,
+              moduleNumber: sj.moduleNumber,
+              customTopic: sj.customTopic,
+              stage: sj.stage,
+              progress: sj.progress,
+              createdAt: sj.createdAt || Date.now(),
+              expiresAt: sj.expiresAt || (Date.now() + 24 * 60 * 60 * 1000)
+            };
+            candidates.push(rec);
+            await ReadingModuleStorage.savePendingJob(rec);
+          }
+        }
+      }
+    } catch {
+      // Ignore network/unauthenticated errors during background return sync
+    }
+
+    for (const pending of candidates) {
+      try {
+        const statusRes = await this.fetchReadingModuleJob(pending.jobId, true);
+
+        if (statusRes.status === 'completed' && statusRes.module) {
+          const hydrated = await this.hydrateServerModuleWithLocalDictionary(
+            statusRes.module,
+            pending.language
+          );
+          await this.saveModuleAsync(pending.language, hydrated);
+          await this.acknowledgeAndDeleteServerJob(pending.jobId);
+          recovered.push({ language: pending.language, module: hydrated, jobId: pending.jobId });
+          if (onModuleRecovered) {
+            onModuleRecovered(pending.language, hydrated, pending.jobId);
+          }
+        } else if (statusRes.status === 'failed') {
+          await ReadingModuleStorage.removePendingJob(pending.jobId);
+        } else {
+          stillPending.push({
+            ...pending,
+            stage: statusRes.stage,
+            progress: statusRes.progress
+          });
+        }
+      } catch (err: any) {
+        if (err?.status === 404 || err?.code === 'JOB_NOT_FOUND_OR_EXPIRED') {
+          await ReadingModuleStorage.removePendingJob(pending.jobId);
+        } else {
+          stillPending.push(pending);
+        }
+      }
+    }
+
+    return { recovered, stillPending };
+  }
+
+  /**
+   * Primary Production Async Pipeline:
+   * 1. Enqueues job via POST /api/reading-modules/generate (HTTP 202 in milliseconds — never hits 120s timeout).
+   * 2. Polls GET /api/reading-modules/:jobId?retainUntilAck=true until completed (with visibility wake-up).
+   * 3. Hydrates interactive vocabulary hints via local offline dictionary & lemmatizer.
+   * 4. Saves completed module permanently on-device (IndexedDB) and deletes the temporary server buffer copy.
+   * 5. Gracefully falls back to precompiled library on transient outage (strictly preserving 401/403).
+   */
+  static async generateReadingModuleAsync(
+    level: LanguageLevel,
+    language: string,
+    moduleNumber: number,
+    customTopic?: string,
+    onProgress?: (event: ReadingJobProgressEvent) => void,
+    existingServerJobId?: string
+  ): Promise<ReadingModule> {
+    const langConfig = getLanguageConfig(language);
+    const langName = langConfig.name;
+
+    try {
+      let jobId = existingServerJobId;
+      let expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+
+      if (!jobId) {
+        const enqueued = await this.enqueueReadingModuleJob(level, language, moduleNumber, customTopic);
+        jobId = enqueued.jobId;
+        expiresAt = enqueued.expiresAt;
+        onProgress?.({
+          jobId,
+          status: enqueued.status,
+          stage: enqueued.stage,
+          progress: enqueued.progress,
+          expiresAt
+        });
+      }
+
+      const maxWaitMs = 6 * 60 * 1000; // Up to 6 minutes of lightweight polling (each GET takes <200ms)
+      const pollStart = Date.now();
+      let consecutiveNetworkErrors = 0;
+
+      while (Date.now() - pollStart < maxWaitMs) {
+        let statusRes;
+        try {
+          statusRes = await this.fetchReadingModuleJob(jobId, true);
+          consecutiveNetworkErrors = 0;
+        } catch (pollErr: any) {
+          if (
+            pollErr?.status === 401 ||
+            pollErr?.status === 403 ||
+            pollErr?.status === 404 ||
+            pollErr?.code === 'JOB_NOT_FOUND_OR_EXPIRED'
+          ) {
+            throw pollErr;
+          }
+          consecutiveNetworkErrors++;
+          if (consecutiveNetworkErrors >= 5) {
+            throw pollErr;
+          }
+          await this.sleepWithVisibilityWake(3000);
+          continue;
+        }
+
+        onProgress?.({
+          jobId,
+          status: statusRes.status,
+          stage: statusRes.stage,
+          progress: statusRes.progress,
+          expiresAt: statusRes.expiresAt || expiresAt
+        });
+
+        if (statusRes.status === 'completed' && statusRes.module) {
+          const hydrated = await this.hydrateServerModuleWithLocalDictionary(
+            statusRes.module,
+            language
+          );
+          // Commit permanently on-device in IndexedDB BEFORE deleting the server staging copy
+          await this.saveModuleAsync(language, hydrated);
+          await this.acknowledgeAndDeleteServerJob(jobId);
+          return hydrated;
+        }
+
+        if (statusRes.status === 'failed') {
+          await ReadingModuleStorage.removePendingJob(jobId);
+          const failErr: any = new Error(statusRes.error || "Reading module generation failed.");
+          failErr.code = statusRes.errorCode || 'GENERATION_FAILED';
+          failErr.status = statusRes.errorStatus || 500;
+          throw failErr;
+        }
+
+        const elapsed = Date.now() - pollStart;
+        const pollDelayMs = elapsed < 20000 ? 2200 : 3500;
+        await this.sleepWithVisibilityWake(pollDelayMs);
+      }
+
+      const timeoutErr: any = new Error("Reading module is still generating in the background. It will appear automatically when you return.");
+      timeoutErr.code = 'POLL_TIMEOUT_STILL_RUNNING';
+      timeoutErr.status = 504;
+      throw timeoutErr;
+    } catch (error: any) {
+      // Strictly preserve Authentication (401) and 18+ Age Eligibility (403)
+      if (
+        error?.status === 401 ||
+        error?.status === 403 ||
+        error?.code === 'UNAUTHORIZED' ||
+        error?.code === 'AGE_CONFIRMATION_REQUIRED' ||
+        error?.requiresAgeConfirmation
+      ) {
+        throw error;
+      }
+
+      // If still running on server, keep pending job tracked without overwriting with fallback
+      if (error?.code === 'POLL_TIMEOUT_STILL_RUNNING') {
+        throw error;
+      }
+
+      const fallbackModule = this.getPremadeFallbackModule(language, level, moduleNumber);
+      if (fallbackModule) {
+        console.warn(`[ReadingService] Async generation unavailable (${error?.message}); seamless precompiled fallback activated: "${fallbackModule.theme}"`);
+        await this.saveModuleAsync(language, fallbackModule);
+        return fallbackModule;
+      }
+
+      const noFallbackErr: any = new Error(
+        `AI generation service is temporarily unavailable (${error?.message || 'rate limit or timeout'}), and no precompiled fallback passage is available for ${langName} at level ${level}. Please try again shortly.`
+      );
+      noFallbackErr.code = error?.code || 'NO_FALLBACK';
+      noFallbackErr.status = error?.status || 503;
+      throw noFallbackErr;
+    }
+  }
+
+  private static sleepWithVisibilityWake(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (typeof document !== 'undefined') {
+          document.removeEventListener('visibilitychange', onVisible);
+        }
+        resolve();
+      };
+      const onVisible = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          done();
+        }
+      };
+      const timer = setTimeout(done, ms);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', onVisible);
+      }
+    });
+  }
+
+  /**
+   * Generates a complete ReadingModule (direct chunked fallback path / test compatibility).
+   * Interactive web & mobile clients use `generateReadingModuleAsync` (HTTP 202 + 24h temp buffer + IndexedDB).
    */
   static async generateReadingModule(
     level: LanguageLevel,
@@ -397,6 +855,8 @@ export class ReadingService {
     let baseText = "";
 
     try {
+      const resolvedGoals = await UserService.resolvePersonalGoals().catch(() => ({ goals: '' as string, aiAssessment: undefined as string | undefined }));
+
       // Step 1: Generate passage once
       const retrievalResult = await this.executeChunkTask({
         task_type: "retrieve_passage",
@@ -407,6 +867,8 @@ export class ReadingService {
         languageCode: language,
         module_index: moduleNumber,
         customTopic,
+        personalGoals: resolvedGoals.goals || undefined,
+        personalGoalsAssessment: resolvedGoals.aiAssessment || undefined,
         seed: Date.now()
       });
 
@@ -428,7 +890,8 @@ export class ReadingService {
           passage: baseText,
           languageCode: language,
           language: langName,
-          level
+          level,
+          personalGoals: resolvedGoals.goals || undefined
         }).then(val => ({ status: 'fulfilled' as const, value: val })).catch(err => ({ status: 'rejected' as const, reason: err }))
       ]);
 
@@ -455,7 +918,8 @@ export class ReadingService {
             passage: baseText,
             languageCode: language,
             language: langName,
-            level
+            level,
+            personalGoals: resolvedGoals.goals || undefined
           }, 1);
           rawMcq = retryResult?.mcqQuestions || [];
           rawTf = retryResult?.tfQuestions || [];
@@ -470,41 +934,7 @@ export class ReadingService {
       const tfQuestions = this.sanitizeQuestions(rawTf, 'tf', language);
 
       // Step 5: Normalize vocabulary hints for interactive token lookup
-      const normalizedHints: Record<string, string> = {};
-      const cleanRegex = /[.,!?:;()„“"»«[\]/|\\—–\s]/g;
-
-      Object.entries(meanings).forEach(([word, translation]) => {
-        const lowerWord = word.toLowerCase().trim();
-        const cleanWord = lowerWord.replace(cleanRegex, '');
-        if (cleanWord && cleanWord.length > 1) {
-          normalizedHints[cleanWord] = translation;
-        }
-
-        // Also add the verbatim word key in lowercase
-        if (lowerWord && lowerWord.length > 1) {
-          normalizedHints[lowerWord] = translation;
-        }
-
-        const parts = lowerWord.split(/\s+/);
-        if (parts.length > 1) {
-          const commonMarkers = new Set([
-            'der', 'die', 'das', 'dem', 'den', 'des', 'ein', 'eine', 'einen', 'einem', 'einer', 'eines', 'und', 'ist', 'sind',
-            'le', 'la', 'les', 'un', 'une', 'des', 'du', 'de', 'et', 'est',
-            'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'y', 'es',
-            'il', 'lo', 'la', 'i', 'gli', 'le', 'un', 'uno', 'una', "un'", 'e', 'è',
-            'o', 'a', 'os', 'as', 'um', 'uma', 'uns', 'umas', 'e', 'é',
-            'the', 'a', 'an', 'and', 'is', 'are', 'to', 'of', 'in', 'on', 'at'
-          ]);
-          parts.forEach(part => {
-            const cleanPart = part.replace(cleanRegex, '').trim();
-            if (cleanPart.length > 2 && !commonMarkers.has(cleanPart)) {
-              if (!normalizedHints[cleanPart]) {
-                normalizedHints[cleanPart] = translation;
-              }
-            }
-          });
-        }
-      });
+      const normalizedHints = this.normalizeVocabularyHints(meanings);
 
       const module: ReadingModule = {
         id: `rm-${level}-${moduleNumber}-${Date.now()}`,
@@ -598,8 +1028,22 @@ export class ReadingService {
 
         const lengthProfile = getReadingLengthProfile(params.languageCode, params.level);
         const isExtendedTier = ['B1', 'B2', 'C1'].includes(lengthProfile.normalizedTier);
+        const personalGoals = typeof params.personalGoals === 'string' ? params.personalGoals.trim() : '';
+        const personalGoalsAssessment = typeof params.personalGoalsAssessment === 'string' ? params.personalGoalsAssessment.trim() : '';
 
-        taskSpecificPrompt = `
+        const topPriorityGoalBlock = personalGoals
+          ? `
+          [TOP-PRIORITY PERSONALIZATION DIRECTIVE — 40% MANDATORY USER GOAL CONTENT]:
+          USER PERSONAL LEARNING GOAL (HIGHEST PRIORITY): "${personalGoals}"
+          ${personalGoalsAssessment ? `LEARNER PROFILE SUMMARY: "${personalGoalsAssessment}"` : ''}
+          MANDATORY CONTENT RATIO (40% USER GOAL / 60% CORE MODULE TOPIC):
+          - Exactly ~40% of this reading article's substance (themes, real-world scenarios, examples, and domain vocabulary) MUST directly connect to the user's Personal Learning Goal above.
+          - The remaining ~60% covers the core module topic ("${chosenTopic}") naturally at level ${params.level}.
+          - Blend the 40% goal-aligned content seamlessly across the article so the experience feels deeply tailored to the learner's real-world objective.
+          `
+          : '';
+
+        taskSpecificPrompt = `${topPriorityGoalBlock}
           TASK: Write a fresh, authentic news or feature article in ${params.language} focused on the topic: "${chosenTopic}".
           PUBLICATION STYLE: Modeled after premier open-source media outlets in ${params.language} (such as ${targetSource}).
           FRAMEWORK: ${params.framework}
@@ -621,10 +1065,10 @@ export class ReadingService {
           OUTPUT SCHEMA: { "title": "Headline in ${params.language}", "text": "Full article text in ${params.language}" }
         `;
         schema = {
-          type: Type.OBJECT,
+          type: SCHEMA_TYPE.OBJECT,
           properties: {
-            title: { type: Type.STRING },
-            text: { type: Type.STRING }
+            title: { type: SCHEMA_TYPE.STRING },
+            text: { type: SCHEMA_TYPE.STRING }
           },
           required: ["title", "text"]
         };
@@ -644,15 +1088,15 @@ export class ReadingService {
           OUTPUT SCHEMA: { "items": [ { "original": "...", "translation": "..." }, ... ] }
         `;
         schema = {
-          type: Type.OBJECT,
+          type: SCHEMA_TYPE.OBJECT,
           properties: {
             items: {
-              type: Type.ARRAY,
+              type: SCHEMA_TYPE.ARRAY,
               items: {
-                type: Type.OBJECT,
+                type: SCHEMA_TYPE.OBJECT,
                 properties: {
-                  original: { type: Type.STRING },
-                  translation: { type: Type.STRING }
+                  original: { type: SCHEMA_TYPE.STRING },
+                  translation: { type: SCHEMA_TYPE.STRING }
                 },
                 required: ["original", "translation"]
               }
@@ -668,8 +1112,16 @@ export class ReadingService {
           params.languageCode === 'fr' ? '["Vrai", "Faux"]' :
           params.languageCode === 'de' ? '["Richtig", "Falsch"]' :
           '["True", "False"]';
+        const personalGoalsQ = typeof params.personalGoals === 'string' ? params.personalGoals.trim() : '';
+        const topPriorityQuestionGoalBlock = personalGoalsQ
+          ? `
+          [TOP-PRIORITY PERSONALIZATION DIRECTIVE — 40% GOAL-ALIGNED ASSESSMENT]:
+          USER PERSONAL LEARNING GOAL: "${personalGoalsQ}"
+          - Ensure ~40% of the questions (2 of 5 MCQ AND 2 of 5 True/False) directly test comprehension of details, vocabulary, and scenarios in the passage tied to the user's Personal Learning Goal.
+          `
+          : '';
 
-        taskSpecificPrompt = `
+        taskSpecificPrompt = `${topPriorityQuestionGoalBlock}
           TASK: Comprehension Question Generation for the following ${params.level} text in ${params.language}.
           REQUIREMENTS:
           1. Generate EXACTLY 5 Multiple Choice questions ("mcqQuestions") based on the text.
@@ -685,30 +1137,30 @@ export class ReadingService {
           INPUT PASSAGE: ${params.passage}
         `;
         schema = {
-          type: Type.OBJECT,
+          type: SCHEMA_TYPE.OBJECT,
           properties: {
             mcqQuestions: {
-              type: Type.ARRAY,
+              type: SCHEMA_TYPE.ARRAY,
               items: {
-                type: Type.OBJECT,
+                type: SCHEMA_TYPE.OBJECT,
                 properties: {
-                  question: { type: Type.STRING },
-                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  correctAnswerIndex: { type: Type.INTEGER },
-                  explanation: { type: Type.STRING }
+                  question: { type: SCHEMA_TYPE.STRING },
+                  options: { type: SCHEMA_TYPE.ARRAY, items: { type: SCHEMA_TYPE.STRING } },
+                  correctAnswerIndex: { type: SCHEMA_TYPE.INTEGER },
+                  explanation: { type: SCHEMA_TYPE.STRING }
                 },
                 required: ["question", "options", "correctAnswerIndex", "explanation"]
               }
             },
             tfQuestions: {
-              type: Type.ARRAY,
+              type: SCHEMA_TYPE.ARRAY,
               items: {
-                type: Type.OBJECT,
+                type: SCHEMA_TYPE.OBJECT,
                 properties: {
-                  question: { type: Type.STRING },
-                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  correctAnswerIndex: { type: Type.INTEGER },
-                  explanation: { type: Type.STRING }
+                  question: { type: SCHEMA_TYPE.STRING },
+                  options: { type: SCHEMA_TYPE.ARRAY, items: { type: SCHEMA_TYPE.STRING } },
+                  correctAnswerIndex: { type: SCHEMA_TYPE.INTEGER },
+                  explanation: { type: SCHEMA_TYPE.STRING }
                 },
                 required: ["question", "options", "correctAnswerIndex", "explanation"]
               }
@@ -726,8 +1178,8 @@ export class ReadingService {
           OUTPUT SCHEMA: { "translation": "..." }
         `;
         schema = {
-          type: Type.OBJECT,
-          properties: { translation: { type: Type.STRING } },
+          type: SCHEMA_TYPE.OBJECT,
+          properties: { translation: { type: SCHEMA_TYPE.STRING } },
           required: ["translation"]
         };
         break;
@@ -881,59 +1333,34 @@ export class ReadingService {
     return module;
   }
 
+  /**
+   * Hydrates on-device IndexedDB reading modules for a language (with legacy localStorage migration).
+   */
+  static async hydrateLocalModules(language: string): Promise<ReadingModule[]> {
+    const raw = await ReadingModuleStorage.hydrateLanguage(language);
+    return raw.map((m) => this.ensureModuleVocabulary(m, language));
+  }
+
   static getSavedModules(language: string): ReadingModule[] {
-    if (typeof localStorage === 'undefined') return [];
     try {
-      const saved = localStorage.getItem(`${this.STORAGE_KEY_PREFIX}${language}`);
-      if (!saved) return [];
-      const parsed: ReadingModule[] = JSON.parse(saved);
-      if (!Array.isArray(parsed)) return [];
-
-      let modifiedAny = false;
-      const repaired = parsed.map(m => {
-        const checked = this.ensureModuleVocabulary(m, language);
-        if (checked !== m) modifiedAny = true;
-        return checked;
-      });
-
-      if (modifiedAny) {
-        localStorage.setItem(`${this.STORAGE_KEY_PREFIX}${language}`, JSON.stringify(repaired));
-      }
-      return repaired;
+      const saved = ReadingModuleStorage.getModulesSync(language);
+      return saved.map((m) => this.ensureModuleVocabulary(m, language));
     } catch {
       return [];
     }
   }
 
-  static saveModule(language: string, module: ReadingModule) {
-    if (typeof localStorage === 'undefined') return;
-    const current = this.getSavedModules(language);
+  static async saveModuleAsync(language: string, module: ReadingModule): Promise<ReadingModule[]> {
     const enrichedModule = this.ensureModuleVocabulary(module, language);
+    return ReadingModuleStorage.saveModule(language, enrichedModule);
+  }
 
-    // Identity check: Same ID OR (Same Level AND Same ModuleNumber AND not custom)
-    const existingIndex = current.findIndex(m =>
-      m.id === enrichedModule.id ||
-      (m.level === enrichedModule.level && m.moduleNumber === enrichedModule.moduleNumber && m.moduleNumber !== 999)
-    );
-
-    if (existingIndex > -1) {
-      const prev = current[existingIndex];
-      current[existingIndex] = {
-        ...enrichedModule,
-        // Preserve completed status and highest score across retries
-        isCompleted: prev.isCompleted || enrichedModule.isCompleted,
-        score: prev.score !== undefined ? Math.max(prev.score, enrichedModule.score ?? 0) : enrichedModule.score
-      };
-    } else {
-      current.push(enrichedModule);
-    }
-    localStorage.setItem(`${this.STORAGE_KEY_PREFIX}${language}`, JSON.stringify(current));
+  static saveModule(language: string, module: ReadingModule) {
+    const enrichedModule = this.ensureModuleVocabulary(module, language);
+    void ReadingModuleStorage.saveModule(language, enrichedModule);
   }
 
   static deleteModule(language: string, moduleId: string) {
-    if (typeof localStorage === 'undefined') return;
-    const current = this.getSavedModules(language);
-    const updated = current.filter(m => m.id !== moduleId);
-    localStorage.setItem(`${this.STORAGE_KEY_PREFIX}${language}`, JSON.stringify(updated));
+    void ReadingModuleStorage.deleteModule(language, moduleId);
   }
 }

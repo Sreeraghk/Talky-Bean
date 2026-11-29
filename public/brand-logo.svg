@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Talky Bean Logo">
+  <defs>
+    <linearGradient id="tb-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF6B2B" />
+      <stop offset="55%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#E11D48" />
+    </linearGradient>
+    <linearGradient id="tb-card" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#151B24" />
+      <stop offset="100%" stop-color="#0D1117" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#tb-card)" />
+  <rect x="24" y="24" width="464" height="464" rx="92" fill="none" stroke="url(#tb-bg)" stroke-width="10" stroke-opacity="0.45" />
+  <circle cx="256" cy="232" r="128" fill="url(#tb-bg)" fill-opacity="0.14" />
+  <!-- Minimalist Microphone & Voice Wave Emblem -->
+  <rect x="220" y="132" width="72" height="128" rx="36" fill="url(#tb-bg)" />
+  <path d="M174 234c0 45.3 36.7 82 82 82s82-36.7 82-82" fill="none" stroke="#F8FAFC" stroke-width="20" stroke-linecap="round" />
+  <line x1="256" y1="316" x2="256" y2="368" stroke="#F8FAFC" stroke-width="20" stroke-linecap="round" />
+  <line x1="212" y1="368" x2="300" y2="368" stroke="#F8FAFC" stroke-width="20" stroke-linecap="round" />
+  <!-- Balanced Sound Waves -->
+  <path d="M132 198c-12 22-12 50 0 72" fill="none" stroke="#FF8045" stroke-width="14" stroke-linecap="round" />
+  <path d="M380 198c12 22 12 50 0 72" fill="none" stroke="#FF8045" stroke-width="14" stroke-linecap="round" />
+</svg>

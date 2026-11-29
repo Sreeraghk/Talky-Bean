@@ -6,6 +6,8 @@ import { CloudStatsService } from './CloudStatsService';
 
 export interface PurchaseInitOptions {
   planId: string;
+  referralCode?: string;
+  deviceFingerprint?: string;
   onSuccess: (state: SubscriptionState) => void;
   onError: (err: Error) => void;
 }
@@ -157,7 +159,7 @@ export class UniversalPaymentsAdapter {
    * Universal Purchase Request Dispatcher
    */
   static async requestPurchase(options: PurchaseInitOptions): Promise<void> {
-    const { planId, onSuccess, onError } = options;
+    const { planId, referralCode, deviceFingerprint, onSuccess, onError } = options;
 
     if (platformService.isAndroid()) {
       return this.purchaseNativeStore(planId, 'google_play', onSuccess, onError);
@@ -168,7 +170,7 @@ export class UniversalPaymentsAdapter {
     }
 
     // Default: Web checkout via Dodo Payments
-    return this.purchaseWithDodoWeb(planId, onSuccess, onError);
+    return this.purchaseWithDodoWeb(planId, onSuccess, onError, { referralCode, deviceFingerprint });
   }
 
   /**
@@ -265,10 +267,11 @@ export class UniversalPaymentsAdapter {
   private static async purchaseWithDodoWeb(
     planId: string,
     onSuccess: (state: SubscriptionState) => void,
-    onError: (err: Error) => void
+    onError: (err: Error) => void,
+    referralOptions?: { referralCode?: string; deviceFingerprint?: string }
   ): Promise<void> {
     try {
-      const data = await ApiService.createCheckoutSession(planId);
+      const data = await ApiService.createCheckoutSession(planId, referralOptions);
       if (!data.checkoutUrl) {
         throw new Error('Checkout session did not return a valid payment URL.');
       }

@@ -33,6 +33,7 @@ export interface ComplaintTicket {
 interface CustomerComplaintModalProps {
   onClose: () => void;
   user: any;
+  initialView?: 'list' | 'create';
 }
 
 const CATEGORIES = [
@@ -44,8 +45,8 @@ const CATEGORIES = [
   { value: 'other', label: 'General Feedback or Other Concern' },
 ];
 
-export function CustomerComplaintModal({ onClose, user }: CustomerComplaintModalProps) {
-  const [activeView, setActiveView] = useState<'list' | 'create' | 'detail'>('list');
+export function CustomerComplaintModal({ onClose, user, initialView = 'list' }: CustomerComplaintModalProps) {
+  const [activeView, setActiveView] = useState<'list' | 'create' | 'detail'>(initialView);
   const [complaints, setComplaints] = useState<ComplaintTicket[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<ComplaintTicket | null>(null);
   const [loading, setLoading] = useState<boolean>(true);

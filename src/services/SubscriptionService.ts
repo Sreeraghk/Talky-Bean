@@ -291,7 +291,7 @@ export class SubscriptionService {
               await setDoc(deviceRef, {
                 ...data,
                 userId: currentUid,
-                userEmail: user?.email || 'no-email',
+                userEmail: 'redacted',
               }, { merge: true });
 
               if (Date.now() < data.expiresAt) {
@@ -397,7 +397,7 @@ export class SubscriptionService {
           activatedAt: Date.now(),
           expiresAt: state.expiresAt,
           userId: user ? user.uid : 'anonymous',
-          userEmail: user && user.email ? user.email : 'anonymous',
+          userEmail: 'redacted',
           platform: isWeb ? 'web' : 'mobile'
         });
       } catch (err) {

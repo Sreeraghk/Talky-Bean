@@ -1,0 +1,39 @@
+# Talky Bean — Search & AI Crawler Policy
+# Permits traditional search indexing and AI search discovery while signalling opt-out from AI model training.
+
+User-agent: *
+Allow: /
+Disallow: /api/
+Content-Signal: search=yes, ai-train=no
+
+# Traditional Search Engines
+User-agent: Googlebot
+Allow: /
+Disallow: /api/
+
+User-agent: Bingbot
+Allow: /
+Disallow: /api/
+
+# AI Search & Answer Engines (Discovery & Citations Permitted)
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /api/
+
+User-agent: ChatGPT-User
+Allow: /
+Disallow: /api/
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /api/
+
+User-agent: Claude-SearchBot
+Allow: /
+Disallow: /api/
+
+User-agent: Applebot
+Allow: /
+Disallow: /api/
+
+Sitemap: https://talkybean.com/sitemap.xml

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   ChevronLeft, Sparkles, CheckCircle2, Info, 
@@ -20,11 +21,14 @@ import { MultilingualLemmatizer } from '../services/dictionary';
 
 interface ReadingGenerationTask {
   id: string;
+  serverJobId?: string;
   level: string;
   language: string;
   moduleNumber: number;
   customTopic?: string;
   status: 'pending' | 'generating' | 'success' | 'failed';
+  stage?: string;
+  progress?: number;
   error?: string;
   errorCode?: 'UNAUTHORIZED' | 'AGE_REQUIRED' | 'RATE_LIMITED' | 'SERVICE_UNAVAILABLE' | 'NO_FALLBACK' | 'NETWORK_ERROR' | 'UNKNOWN';
   createdAt: number;
@@ -39,6 +43,8 @@ interface ReadingInterfaceProps {
   onNewWord: (word: Omit<VocabularyWord, 'languageCode'>) => void;
   user?: any;
   onRequireLogin?: () => void;
+  embedded?: boolean;
+  onActiveModuleChange?: (hasActiveModule: boolean) => void;
 }
 
 const WordLink = React.memo(({ text, hints, handleWordClick }: { text: string; hints: Record<string, string>; handleWordClick: (word: string, translation: string | null, e: React.MouseEvent) => void }) => {
@@ -173,9 +179,10 @@ const WordLink = React.memo(({ text, hints, handleWordClick }: { text: string; h
 const PROFESSIONAL_MCQ_TIME_SECONDS = 15 * 60; // 15 minutes (900s) for multiple choice questions
 const PROFESSIONAL_TF_TIME_SECONDS = 5 * 60;   // 5 minutes (300s) for true or false questions
 
-export function ReadingInterface({ level, language, onClose, onProgressUpdate, onNewWord, user, onRequireLogin }: ReadingInterfaceProps) {
+export function ReadingInterface({ level, language, onClose, onProgressUpdate, onNewWord, user, onRequireLogin, embedded = false, onActiveModuleChange }: ReadingInterfaceProps) {
   const [modules, setModules] = useState<ReadingModule[]>([]);
   const [selectedModule, setSelectedModule] = useState<ReadingModule | null>(() => {
+    if (embedded) return null;
     try {
       const saved = localStorage.getItem(`langeasy_reading_selected_${language}_${level}`) || localStorage.getItem(`lang_reading_selected_${language}_${level}`);
       if (!saved) return null;
@@ -257,6 +264,13 @@ export function ReadingInterface({ level, language, onClose, onProgressUpdate, o
   });
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [isScreenPaused, setIsScreenPaused] = useState(false);
+
+  useEffect(() => {
+    onActiveModuleChange?.(Boolean(selectedModule));
+    return () => {
+      onActiveModuleChange?.(false);
+    };
+  }, [selectedModule, onActiveModuleChange]);
 
   useEffect(() => {
     if (selectedModule) {
@@ -341,8 +355,81 @@ export function ReadingInterface({ level, language, onClose, onProgressUpdate, o
     return () => window.removeEventListener('click', handleGlobalClick);
   }, []);
   useEffect(() => {
+    let active = true;
     const saved = ReadingService.getSavedModules(language);
     setModules(saved);
+
+    // Hydrate full on-device IndexedDB reading library (migrating legacy localStorage seamlessly)
+    ReadingService.hydrateLocalModules(language).then((hydrated) => {
+      if (active) {
+        setModules(hydrated);
+      }
+    }).catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [language]);
+
+  // Fetch-on-Return Synchronization:
+  // Whenever the user opens Reading, switches back to the browser tab, or resumes the Capacitor mobile app,
+  // check the server's 24-hour temporary staging buffer for any reading modules that finished while away,
+  // commit them permanently to on-device IndexedDB, and delete the temporary server copy immediately.
+  useEffect(() => {
+    let isSyncing = false;
+
+    const runReturnSync = async () => {
+      if (isSyncing || !isMountedRef.current) return;
+      isSyncing = true;
+      try {
+        await ReadingService.syncPendingJobsOnReturn((recoveredLang, recoveredMod, recoveredJobId) => {
+          if (!isMountedRef.current) return;
+          if (recoveredLang === language) {
+            setModules(ReadingService.getSavedModules(language));
+          }
+          setGenerationQueue((prev) =>
+            prev.filter(
+              (t) =>
+                t.serverJobId !== recoveredJobId &&
+                !(t.language === recoveredLang && t.level === recoveredMod.level && t.moduleNumber === recoveredMod.moduleNumber)
+            )
+          );
+        });
+      } catch {
+        // Non-fatal background recovery notice
+      } finally {
+        isSyncing = false;
+      }
+    };
+
+    void runReturnSync();
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void runReturnSync();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    let appResumeHandle: any = null;
+    if (platformService.isNative()) {
+      CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+        if (isActive) {
+          void runReturnSync();
+        }
+      })
+        .then((handle) => {
+          appResumeHandle = handle;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (appResumeHandle && typeof appResumeHandle.remove === 'function') {
+        appResumeHandle.remove();
+      }
+    };
   }, [language]);
 
   const isMountedRef = useRef(true);
@@ -401,18 +488,35 @@ export function ReadingInterface({ level, language, onClose, onProgressUpdate, o
       setGenerationQueue(prev => prev.map(t => t.id === nextTask.id ? { ...t, status: 'generating' as const, updatedAt: Date.now() } : t));
 
       try {
-        console.log(`[Queue Runner] Processing background module generation: id=${nextTask.id} level=${nextTask.level} lang=${nextTask.language} moduleNumber=${nextTask.moduleNumber}`);
-        const result = await ReadingService.generateReadingModule(
+        console.log(`[Queue Runner] Processing async reading module job: id=${nextTask.id} level=${nextTask.level} lang=${nextTask.language} moduleNumber=${nextTask.moduleNumber}`);
+        const result = await ReadingService.generateReadingModuleAsync(
           nextTask.level as any,
           nextTask.language,
           nextTask.moduleNumber,
-          nextTask.customTopic
+          nextTask.customTopic,
+          (progressEvt) => {
+            if (!isMountedRef.current) return;
+            setGenerationQueue((prev) =>
+              prev.map((t) =>
+                t.id === nextTask.id
+                  ? {
+                      ...t,
+                      serverJobId: progressEvt.jobId,
+                      stage: progressEvt.stage,
+                      progress: progressEvt.progress,
+                      updatedAt: Date.now()
+                    }
+                  : t
+              )
+            );
+          },
+          nextTask.serverJobId
         );
 
         if (!isMountedRef.current) return;
 
-        // Save module permanently
-        ReadingService.saveModule(nextTask.language, result);
+        // Module is already persisted permanently on-device in IndexedDB (and removed from server 24h temp buffer)
+        await ReadingService.saveModuleAsync(nextTask.language, result);
 
         // Update active modules list in state if it's the current language
         if (nextTask.language === language) {
@@ -828,81 +932,125 @@ export function ReadingInterface({ level, language, onClose, onProgressUpdate, o
     return () => window.removeEventListener('talkybean_reading_back', onHardwareBack);
   }, [showExitConfirm, isScreenPaused]);
 
-  return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-app-bg text-text-main overflow-hidden font-sans">
-      {/* Tooltip component and other overlays will be rendered here */}
-      <header className="p-6 border-b border-app-border flex items-center justify-between bg-card-bg/50 backdrop-blur-md">
-        <div className="flex items-center gap-4">
-          <button 
-            onClick={handleHeaderBack}
-            className="flex items-center gap-2 px-3 py-2 md:px-4 md:py-3 bg-card-soft hover:bg-card-bg rounded-2xl transition-all border border-app-border group"
-          >
-            <ChevronLeft size={20} className="group-hover:-translate-x-1 transition-transform" />
-            <span className="text-xs md:text-sm font-bold hidden xs:inline">Back</span>
-          </button>
-          <div>
-            <h1 className="text-lg md:text-xl font-bold tracking-tight text-text-main line-clamp-1">Reading Experience</h1>
-            <p className="text-[9px] md:text-[10px] uppercase tracking-widest text-text-muted font-black">Level {level} Mastery</p>
-          </div>
-        </div>
+  const isInlineList = embedded && !selectedModule;
 
-        {selectedModule && practiceMode && !isGameOver && (
+  const content = (
+    <div
+      className={cn(
+        isInlineList
+          ? "w-full text-text-main font-sans"
+          : "fixed inset-0 z-[60] flex flex-col bg-app-bg text-text-main overflow-hidden font-sans"
+      )}
+    >
+      {/* Top Bar (shown in full-screen reading/module view or standalone mode) */}
+      {!isInlineList && (
+        <header className="p-6 border-b border-app-border flex items-center justify-between bg-card-bg/50 backdrop-blur-md">
           <div className="flex items-center gap-4">
-            {practiceMode === 'professional' && !isSubmitted && !isReviewMode && (
-              <div className={cn(
-                "flex items-center gap-2 px-4 py-2 rounded-xl border font-mono font-bold transition-colors",
-                isTimerPaused
-                  ? "bg-amber-500/10 border-amber-500/40 text-amber-500"
-                  : timeLeft && timeLeft < 60 ? "bg-red-500/10 border-red-500 text-red-500 animate-pulse" : "bg-card-soft border-app-border text-text-main"
-              )}>
-                <Clock size={16} />
-                {Math.floor((timeLeft ?? 0) / 60)}:{((timeLeft ?? 0) % 60).toString().padStart(2, '0')}
-                {isTimerPaused && (
-                  <span className="text-[10px] font-sans font-black uppercase tracking-wider ml-1">Paused</span>
+            <button 
+              onClick={handleHeaderBack}
+              className="flex items-center gap-2 px-3 py-2 md:px-4 md:py-3 bg-card-soft hover:bg-card-bg rounded-2xl transition-all border border-app-border group cursor-pointer"
+            >
+              <ChevronLeft size={20} className="group-hover:-translate-x-1 transition-transform" />
+              <span className="text-xs md:text-sm font-bold hidden xs:inline">Back</span>
+            </button>
+            <div>
+              <h1 className="text-lg md:text-xl font-bold tracking-tight text-text-main line-clamp-1">Reading Experience</h1>
+              <p className="text-[9px] md:text-[10px] uppercase tracking-widest text-text-muted font-black">Level {level} Mastery</p>
+            </div>
+          </div>
+
+          {selectedModule && practiceMode && !isGameOver && (
+            <div className="flex items-center gap-4">
+              {practiceMode === 'professional' && !isSubmitted && !isReviewMode && (
+                <div className={cn(
+                  "flex items-center gap-2 px-4 py-2 rounded-xl border font-mono font-bold transition-colors",
+                  isTimerPaused
+                    ? "bg-amber-500/10 border-amber-500/40 text-amber-500"
+                    : timeLeft && timeLeft < 60 ? "bg-red-500/10 border-red-500 text-red-500 animate-pulse" : "bg-card-soft border-app-border text-text-main"
+                )}>
+                  <Clock size={16} />
+                  {Math.floor((timeLeft ?? 0) / 60)}:{((timeLeft ?? 0) % 60).toString().padStart(2, '0')}
+                  {isTimerPaused && (
+                    <span className="text-[10px] font-sans font-black uppercase tracking-wider ml-1">Paused</span>
+                  )}
+                </div>
+              )}
+              {isReviewMode ? (
+                <button 
+                  onClick={() => setSelectedModule(null)}
+                  className="px-6 py-2 bg-accent text-white rounded-xl text-[10px] font-black uppercase tracking-widest hover:scale-105 transition-all shadow-lg shadow-accent/20 cursor-pointer"
+                >
+                  Exit Review
+                </button>
+              ) : !isSubmitted && (
+                <button 
+                  onClick={handleSubmit}
+                  className="px-6 py-2 bg-accent text-white rounded-xl text-[10px] font-black uppercase tracking-widest hover:scale-105 transition-all shadow-lg shadow-accent/20 cursor-pointer"
+                >
+                  Submit Module
+                </button>
+              )}
+            </div>
+          )}
+        </header>
+      )}
+
+      <main
+        ref={mainScrollRef}
+        className={cn(
+          isInlineList
+            ? "w-full"
+            : "flex-1 overflow-y-auto touch-pan-y p-6 scrollbar-hide"
+        )}
+      >
+        {!selectedModule ? (
+          <div className={cn(isInlineList ? "space-y-6" : "max-w-6xl mx-auto space-y-12 py-8")}>
+            {isInlineList ? (
+              <div className="text-left px-1 space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-[0.2em] text-accent">
+                    Reading Experience · Level {level}
+                  </span>
+                </div>
+                <h2 className="text-2xl sm:text-3xl font-black text-text-main tracking-tight">
+                  Mastery Modules
+                </h2>
+                <p className="text-xs sm:text-sm text-text-muted font-medium">
+                  Select a module to begin your retrieval-based reading and vocabulary analysis.
+                </p>
+                {generationQueue.some(t => t.level === level && t.language === language && t.status === 'failed') && (
+                  <div className="flex items-center pt-1.5">
+                    <button
+                      onClick={() => setGenerationQueue(prev => prev.filter(t => !(t.level === level && t.language === language && t.status === 'failed')))}
+                      className="text-xs text-text-muted hover:text-red-400 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card-soft border border-app-border/40 hover:border-red-500/30 transition-all cursor-pointer"
+                    >
+                      <X size={13} />
+                      <span>Clear Failed Generation Notices</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="text-center space-y-4">
+                <h2 className="text-4xl font-black tracking-tighter bg-gradient-to-r from-text-main to-text-main/60 bg-clip-text text-transparent">
+                  Mastery Modules
+                </h2>
+                <p className="text-text-muted max-w-xl mx-auto">Select a module to begin your retrieval-based reading and vocabulary analysis.</p>
+                {generationQueue.some(t => t.level === level && t.language === language && t.status === 'failed') && (
+                  <div className="flex items-center justify-center pt-2">
+                    <button
+                      onClick={() => setGenerationQueue(prev => prev.filter(t => !(t.level === level && t.language === language && t.status === 'failed')))}
+                      className="text-xs text-text-muted hover:text-red-400 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card-soft border border-app-border/40 hover:border-red-500/30 transition-all cursor-pointer"
+                    >
+                      <X size={13} />
+                      <span>Clear Failed Generation Notices</span>
+                    </button>
+                  </div>
                 )}
               </div>
             )}
-            {isReviewMode ? (
-              <button 
-                onClick={() => setSelectedModule(null)}
-                className="px-6 py-2 bg-accent text-white rounded-xl text-[10px] font-black uppercase tracking-widest hover:scale-105 transition-all shadow-lg shadow-accent/20"
-              >
-                Exit Review
-              </button>
-            ) : !isSubmitted && (
-              <button 
-                onClick={handleSubmit}
-                className="px-6 py-2 bg-accent text-white rounded-xl text-[10px] font-black uppercase tracking-widest hover:scale-105 transition-all shadow-lg shadow-accent/20"
-              >
-                Submit Module
-              </button>
-            )}
-          </div>
-        )}
-      </header>
 
-      <main ref={mainScrollRef} className="flex-1 overflow-y-auto touch-pan-y p-6 scrollbar-hide">
-        {!selectedModule ? (
-          <div className="max-w-6xl mx-auto space-y-12 py-8">
-            <div className="text-center space-y-4">
-              <h2 className="text-4xl font-black tracking-tighter bg-gradient-to-r from-text-main to-text-main/60 bg-clip-text text-transparent">
-                Mastery Modules
-              </h2>
-              <p className="text-text-muted max-w-xl mx-auto">Select a module to begin your retrieval-based reading and vocabulary analysis.</p>
-              {generationQueue.some(t => t.level === level && t.language === language && t.status === 'failed') && (
-                <div className="flex items-center justify-center pt-2">
-                  <button
-                    onClick={() => setGenerationQueue(prev => prev.filter(t => !(t.level === level && t.language === language && t.status === 'failed')))}
-                    className="text-xs text-text-muted hover:text-red-400 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-card-soft border border-app-border/40 hover:border-red-500/30 transition-all"
-                  >
-                    <X size={13} />
-                    <span>Clear Failed Generation Notices</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className={cn(isInlineList ? "grid grid-cols-1 sm:grid-cols-2 gap-4" : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6")}>
               {/* Generic Mastery Modules */}
               {Array.from({ length: 5 }).map((_, i) => {
                 const moduleNumber = i + 1;
@@ -1225,7 +1373,17 @@ export function ReadingInterface({ level, language, onClose, onProgressUpdate, o
                     <div className="text-right flex flex-col items-end">
                       <span className="text-[9px] font-black text-text-muted uppercase tracking-widest">Progress</span>
                       <div className="flex items-center gap-2">
-                        <span className="text-[10px] font-bold text-accent animate-pulse">Syncing...</span>
+                        <span className="text-[10px] font-bold text-accent animate-pulse">
+                          {t.stage === 'generating_passage'
+                            ? `Writing (${t.progress || 35}%)`
+                            : t.stage === 'generating_exercises'
+                            ? `Exercises (${t.progress || 70}%)`
+                            : t.stage === 'finalizing'
+                            ? `Finalizing (${t.progress || 95}%)`
+                            : t.stage === 'queued'
+                            ? 'Queued...'
+                            : 'Syncing...'}
+                        </span>
                         <Loader2 size={14} className="text-accent animate-spin w-3.5 h-3.5" />
                       </div>
                     </div>
@@ -1878,4 +2036,10 @@ export function ReadingInterface({ level, language, onClose, onProgressUpdate, o
       </AnimatePresence>
     </div>
   );
+
+  if (embedded && selectedModule && typeof document !== 'undefined') {
+    return createPortal(content, document.body);
+  }
+
+  return content;
 }

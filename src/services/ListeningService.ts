@@ -63,25 +63,35 @@ export class ListeningService {
     existingTitles: string[] = []
   ): Promise<ListeningModule> {
     const config = getLanguageConfig(languageCode);
-    const profile = UserService.getProfile();
+    const resolvedGoals = await UserService.resolvePersonalGoals().catch(() => ({ goals: '' as string, aiAssessment: undefined as string | undefined }));
+    const personalGoals = (resolvedGoals.goals || '').trim();
+    const personalGoalsAssessment = (resolvedGoals.aiAssessment || '').trim();
     
     // Determine Teil type based on index (Module 1/index 0 -> Teil 1, Module 2/index 1 -> Teil 2, Module 3/index 2 -> Teil 3)
     const teil = ((index % 3) + 1) as 1 | 2 | 3;
     
-    // Scenario Logic: 50% from list, 50% from user preference
-    let scenario = "";
-    const useUserPreference = Math.random() > 0.5 && profile?.aiAssessment;
-    
-    if (useUserPreference) {
-      scenario = `Personalized context based on user's goals: ${profile?.aiAssessment}`;
-    } else {
-      scenario = SCENARIOS[index % SCENARIOS.length];
-    }
-    
-    const prompt = `Act as a "Speech-Optimized Text Engine." Your goal is to generate a ${config.name} listening exam for level ${level} following a standard proficiency pattern for **Teil ${teil}**.
+    const baseScenario = SCENARIOS[index % SCENARIOS.length];
+    const scenario = personalGoals
+      ? `${baseScenario} (40% Personalized around user's goal)`
+      : baseScenario;
 
-    THEMATIC FOCUS: This exam must be based on the following scenario: "${scenario}".
-    ${profile?.goals ? `USER CONTEXT: The user is learning for this reason: "${profile.goals}".` : ''}
+    const topPriorityGoalDirective = personalGoals
+      ? `[TOP-PRIORITY PERSONALIZATION DIRECTIVE — 40% MANDATORY USER GOAL CONTENT]:
+USER PERSONAL LEARNING GOAL (HIGHEST PRIORITY): "${personalGoals}"
+${personalGoalsAssessment ? `LEARNER PROFILE SUMMARY: "${personalGoalsAssessment}"` : ''}
+MANDATORY 40% / 60% CONTENT ALLOCATION (TOP PRIORITY):
+${teil === 1 ? `- Out of the 5 independent audio clips, EXACTLY 2 clips (40%) and their corresponding 2 comprehension questions MUST be centered directly on the theme, real-world context, topics, and specialized vocabulary of the user's Personal Learning Goal above.
+- The remaining 3 clips (60%) and their 3 questions cover the standard scenario ("${baseScenario}").` : teil === 2 ? `- Approximately 40% of this continuous interview/talk show dialogue (discussion segments, real-life scenarios, anecdotes, and vocabulary) AND EXACTLY 4 of the 10 chronological questions (40%) MUST focus directly on the theme and topic of the user's Personal Learning Goal above.
+- The remaining 60% of the conversation and 6 questions explore the broader scenario ("${baseScenario}").` : `- Out of the 5 everyday announcements/phone messages, EXACTLY 2 clips (40%) and their corresponding 2 comprehension questions MUST directly reflect scenarios, contexts, and vocabulary from the user's Personal Learning Goal above.
+- The remaining 3 clips (60%) and their 3 questions cover standard everyday announcements/messages ("${baseScenario}").`}
+- Treat this 40% user-goal personalization as your TOP-LEVEL directive so the entire listening experience feels tailored to the user's personal objective.
+
+`
+      : '';
+    
+    const prompt = `${topPriorityGoalDirective}Act as a "Speech-Optimized Text Engine." Your goal is to generate a ${config.name} listening exam for level ${level} following a standard proficiency pattern for **Teil ${teil}**.
+
+    GENERAL SCENARIO CONTEXT (60% core curriculum): "${baseScenario}".
     
     ### TEIL ${teil} SPECIFICATIONS:
     ${teil === 1 ? `
@@ -148,13 +158,20 @@ export class ListeningService {
     }
 
     const ai = AiService.getClient();
+    const requestConfig: Record<string, any> = {
+      responseMimeType: "application/json",
+      responseSchema: schema
+    };
+    if (personalGoals) {
+      requestConfig.systemInstruction =
+        `TOP-PRIORITY SYSTEM DIRECTIVE: The learner's Personal Learning Goal is "${personalGoals}". ` +
+        `You MUST allocate 40% of every generated listening module's scripts, dialogues, vocabulary, and comprehension questions directly to this personal learning goal, blended seamlessly with 60% standard level-${level} curriculum scenarios.`;
+    }
+
     const response = await ai.models.generateContent({
       model: AiService.getModelName(),
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      config: { 
-        responseMimeType: "application/json",
-        responseSchema: schema
-      },
+      config: requestConfig,
     });
 
     const text = response.text || "";

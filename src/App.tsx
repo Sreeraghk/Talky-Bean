@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { AI_CONFIG } from './config/aiConfig';
-import { Mic, Book, LayoutDashboard, Settings, User, Users, Plus, Sparkles, X, Languages, Volume2, Info, Activity, ChevronRight, ChevronDown, ClipboardCheck, Wand2, Zap, Brain, ShieldCheck } from 'lucide-react';
+import { Mic, Book, BookOpen, LayoutDashboard, Menu, User, Users, Plus, Sparkles, X, Volume2, Info, Activity, ChevronRight, ChevronDown, ClipboardCheck, Wand2, Zap, Brain, ShieldCheck } from 'lucide-react';
 import { PublicLandingPage } from './components/PublicLandingPage';
 import { WorkspaceSkeleton } from './components/WorkspaceSkeleton';
 import { ProgressMeter } from './components/ProgressMeter';
@@ -10,6 +10,9 @@ import { LegalDocumentView } from './components/LegalDocumentView';
 import { ExternalDeletionPage } from './components/ExternalDeletionPage';
 import { AgeVerificationModal } from './components/AgeVerificationModal';
 import { CustomerComplaintModal } from './components/CustomerComplaintModal';
+import { AboutPage } from './components/AboutPage';
+import { ContactPage } from './components/ContactPage';
+import { PublicTrustFooter, PublicNavTarget } from './components/PublicTrustFooter';
 
 // Direct static imports for instantaneous zero-latency navigation
 import { SpeakingInterface } from './components/SpeakingInterface';
@@ -41,6 +44,8 @@ import { StorageService } from './services/StorageService';
 import { CloudStatsService } from './services/CloudStatsService';
 import { UserService } from './services/UserService';
 import { SubscriptionService } from './services/SubscriptionService';
+import { ReferralService } from './services/ReferralService';
+import { DeviceNotificationService } from './services/DeviceNotificationService';
 import { DeveloperWhitelistService } from './services/DeveloperWhitelistService';
 import { SubscriptionPaywallModal } from './components/SubscriptionPaywallModal';
 import { OnboardingWizard } from './components/OnboardingWizard';
@@ -49,11 +54,12 @@ import { VocabularyService } from './services/VocabularyService';
 import { DailyTaskCard } from './components/DailyTaskCard';
 import { DailyTaskService, DailyTask } from './services/DailyTaskService';
 import { App as CapacitorApp } from '@capacitor/app';
+import { applyRouteSeoMetadata } from './utils/seo';
 
 export default function App() {
-  const [activeTab, rawSetActiveTab] = useState<'dashboard' | 'library' | 'roleplay' | 'settings' | 'profile' | 'buddy'>(() => {
+  const [activeTab, rawSetActiveTab] = useState<'dashboard' | 'library' | 'roleplay' | 'reading' | 'settings' | 'profile' | 'buddy'>(() => {
     const saved = localStorage.getItem('langeasy_active_tab') || localStorage.getItem('deutschbuddy_active_tab');
-    if (saved === 'dashboard' || saved === 'library' || saved === 'roleplay' || saved === 'settings' || saved === 'profile' || saved === 'buddy') {
+    if (saved === 'dashboard' || saved === 'library' || saved === 'roleplay' || saved === 'reading' || saved === 'settings' || saved === 'profile' || saved === 'buddy') {
       return (saved === 'profile' ? 'settings' : saved) as any;
     }
     return 'dashboard';
@@ -124,7 +130,7 @@ export default function App() {
   const [isListeningOpen, setIsListeningOpen] = useState(false);
   const [isExerciseOpen, setIsExerciseOpen] = useState(false);
   const [isGrammarOpen, setIsGrammarOpen] = useState(false);
-  const [isReadingOpen, setIsReadingOpen] = useState(false);
+  const [isReadingArticleOpen, setIsReadingArticleOpen] = useState(false);
   const [isGlitching, setIsGlitching] = useState(false);
   const [nativeLanguage, setNativeLanguage] = useState(() => {
     return StorageService.load('native_language', undefined, 'en');
@@ -552,14 +558,21 @@ export default function App() {
 
   // Customer Support & Complaints Modal State
   const [showSupportModal, setShowSupportModal] = useState<boolean>(false);
+  const [supportModalInitialView, setSupportModalInitialView] = useState<'list' | 'create'>('list');
 
-  // Decoupled Landing Shell vs App Workspace vs Legal Policy vs External Deletion routing (/app vs / vs /terms vs /privacy vs /delete-account)
-  const [viewMode, setViewMode] = useState<'landing' | 'app' | 'terms' | 'privacy' | 'delete-account'>(() => {
+  // Decoupled Landing Shell vs App Workspace vs About/Contact vs Legal Policy vs External Deletion routing
+  const [viewMode, setViewMode] = useState<PublicNavTarget>(() => {
     if (typeof window !== 'undefined') {
       const path = window.location.pathname;
       const search = window.location.search;
       if (path.startsWith('/delete-account') || search.includes('page=delete-account') || search.includes('doc=delete-account')) {
         return 'delete-account';
+      }
+      if (path.startsWith('/about') || search.includes('page=about')) {
+        return 'about';
+      }
+      if (path.startsWith('/contact') || search.includes('page=contact')) {
+        return 'contact';
       }
       if (path.startsWith('/terms') || search.includes('page=terms') || search.includes('doc=terms')) {
         return 'terms';
@@ -574,12 +587,14 @@ export default function App() {
     return 'app';
   });
 
-  const navigateTo = (mode: 'landing' | 'app' | 'terms' | 'privacy' | 'delete-account') => {
+  const navigateTo = (mode: PublicNavTarget) => {
     setViewMode(mode);
     if (typeof window !== 'undefined') {
-      const pathMap: Record<string, string> = {
+      const pathMap: Record<PublicNavTarget, string> = {
         app: '/',
         landing: '/landing',
+        about: '/about',
+        contact: '/contact',
         terms: '/terms',
         privacy: '/privacy',
         'delete-account': '/delete-account'
@@ -588,6 +603,7 @@ export default function App() {
       if (window.location.pathname !== targetPath) {
         window.history.pushState({}, '', targetPath);
       }
+      window.scrollTo({ top: 0, behavior: 'auto' });
     }
   };
 
@@ -598,6 +614,10 @@ export default function App() {
         const search = window.location.search;
         if (path.startsWith('/delete-account') || search.includes('page=delete-account') || search.includes('doc=delete-account')) {
           setViewMode('delete-account');
+        } else if (path.startsWith('/about') || search.includes('page=about')) {
+          setViewMode('about');
+        } else if (path.startsWith('/contact') || search.includes('page=contact')) {
+          setViewMode('contact');
         } else if (path.startsWith('/terms') || search.includes('page=terms') || search.includes('doc=terms')) {
           setViewMode('terms');
         } else if (path.startsWith('/privacy') || search.includes('page=privacy') || search.includes('doc=privacy')) {
@@ -611,6 +631,19 @@ export default function App() {
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Synchronize document title, meta description, OpenGraph, Twitter Card, and canonical URL per active route
+  useEffect(() => {
+    applyRouteSeoMetadata(viewMode);
+  }, [viewMode]);
+
+  // Capture deep-link referral codes (/r/TB-8X92KM or ?ref=TB-8X92KM) before authentication
+  useEffect(() => {
+    const captured = ReferralService.captureReferralFromLocation();
+    if (captured && typeof window !== 'undefined' && window.location.pathname.startsWith('/r/')) {
+      window.history.replaceState({}, '', '/');
+    }
   }, []);
 
   // Gated premium attributes
@@ -661,22 +694,23 @@ export default function App() {
     };
   }, []);
 
-  const setActiveTab = (tab: 'dashboard' | 'library' | 'roleplay' | 'settings' | 'profile' | 'buddy') => {
+  const setActiveTab = (tab: 'dashboard' | 'library' | 'roleplay' | 'reading' | 'settings' | 'profile' | 'buddy') => {
     const targetTab = tab === 'profile' ? 'settings' : tab;
     if (!user && targetTab !== 'dashboard' && targetTab !== 'settings') {
       setShowLogin(true);
       return;
     }
     // Block access to learning modules/menus if 18+ eligibility is unconfirmed
-    if (user && !isAdminUser && !isAdultConfirmed && (targetTab === 'library' || targetTab === 'roleplay' || targetTab === 'buddy')) {
+    if (user && !isAdminUser && !isAdultConfirmed && (targetTab === 'library' || targetTab === 'roleplay' || targetTab === 'reading' || targetTab === 'buddy')) {
       setShowAgeVerification(true);
       return;
     }
     // Block access to learning modules/menus if subscription is inactive and not admin
-    if (user && !isAdminUser && !subscription.isActive && (targetTab === 'library' || targetTab === 'roleplay' || targetTab === 'buddy')) {
+    if (user && !isAdminUser && !subscription.isActive && (targetTab === 'library' || targetTab === 'roleplay' || targetTab === 'reading' || targetTab === 'buddy')) {
       setShowPaywall(true);
       return;
     }
+    setIsReadingArticleOpen(false);
     rawSetActiveTab(targetTab);
   };
 
@@ -706,7 +740,7 @@ export default function App() {
     isListeningOpen,
     isExerciseOpen,
     isGrammarOpen,
-    isReadingOpen,
+    isReadingArticleOpen,
     isSpeaking,
     selectedScenario,
     activeTab,
@@ -723,7 +757,7 @@ export default function App() {
       isListeningOpen,
       isExerciseOpen,
       isGrammarOpen,
-      isReadingOpen,
+      isReadingArticleOpen,
       isSpeaking,
       selectedScenario,
       activeTab,
@@ -738,7 +772,7 @@ export default function App() {
     isListeningOpen,
     isExerciseOpen,
     isGrammarOpen,
-    isReadingOpen,
+    isReadingArticleOpen,
     isSpeaking,
     selectedScenario,
     activeTab,
@@ -801,7 +835,7 @@ export default function App() {
         window.dispatchEvent(new CustomEvent('talkybean_grammar_back'));
         return;
       }
-      if (state.isReadingOpen) {
+      if (state.isReadingArticleOpen) {
         window.dispatchEvent(new CustomEvent('talkybean_reading_back'));
         return;
       }
@@ -834,11 +868,29 @@ export default function App() {
     };
   }, []);
 
+  // Global real-time notification bridge: deliver phone/OS system alerts even when user is outside Settings
+  useEffect(() => {
+    if (!user?.uid) return;
+    const unsubscribe = ReferralService.subscribeRealtime({
+      onNewNotification: (incoming) => {
+        void DeviceNotificationService.deliverPhoneNotification(incoming);
+      }
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [user?.uid]);
+
   useEffect(() => {
     const initialized = CloudStatsService.init((u) => {
       setUser(u);
       setAuthChecking(false);
       if (u) {
+        // Ensure immutable Customer ID, referral code, and USER_REGISTERED node exist in the referral tree
+        void ReferralService.syncRegistration(u.displayName || undefined).then(() => {
+          // Automatically bind any captured deep-link referral code (/r/<code>) to this account
+          return ReferralService.claimPendingDeepLinkReferral(u.displayName || undefined);
+        });
         // When user logs in, try to fetch remote stats
         CloudStatsService.getRemoteStats().then(remote => {
           if (remote) {
@@ -896,7 +948,7 @@ export default function App() {
               });
             }
             if (remote.profile) {
-              UserService.saveProfile(remote.profile);
+              UserService.saveProfile(remote.profile, { skipRemoteSync: true });
               if (remote.profile.nativeLanguage) {
                 StorageService.save('native_language', remote.profile.nativeLanguage);
                 setNativeLanguage(remote.profile.nativeLanguage);
@@ -1431,7 +1483,10 @@ export default function App() {
         setActiveTab('settings');
         break;
       case 'Reading':
-        setIsReadingOpen(true);
+        setIsListeningOpen(false);
+        setIsGrammarOpen(false);
+        setIsExerciseOpen(false);
+        setActiveTab('reading');
         break;
     }
   };
@@ -1485,6 +1540,40 @@ export default function App() {
     );
   }
 
+  if (viewMode === 'about') {
+    return (
+      <AboutPage onNavigate={(target) => navigateTo(target)} />
+    );
+  }
+
+  if (viewMode === 'contact') {
+    return (
+      <>
+        <ContactPage
+          onNavigate={(target) => navigateTo(target)}
+          isAuthenticated={!!user}
+          onOpenSupport={() => {
+            setSupportModalInitialView('list');
+            setShowSupportModal(true);
+          }}
+          onSignIn={() => {
+            navigateTo('app');
+            setShowLogin(true);
+          }}
+        />
+        <AnimatePresence>
+          {showSupportModal && (
+            <CustomerComplaintModal
+              user={user}
+              initialView={supportModalInitialView}
+              onClose={() => setShowSupportModal(false)}
+            />
+          )}
+        </AnimatePresence>
+      </>
+    );
+  }
+
   if (viewMode === 'landing') {
     return (
       <>
@@ -1500,6 +1589,8 @@ export default function App() {
           }}
           onNavigateLegal={(doc) => navigateTo(doc)}
           onNavigateDeleteAccount={() => navigateTo('delete-account')}
+          onNavigateAbout={() => navigateTo('about')}
+          onNavigateContact={() => navigateTo('contact')}
           onOpenSupport={() => setShowSupportModal(true)}
         />
         <AnimatePresence>
@@ -1531,6 +1622,7 @@ export default function App() {
           {showSupportModal && (
             <CustomerComplaintModal
               user={user}
+              initialView={supportModalInitialView}
               onClose={() => setShowSupportModal(false)}
             />
           )}
@@ -1596,6 +1688,10 @@ export default function App() {
             setShowLogin(false);
           }}
           onViewLegal={(doc) => setLegalModalDoc(doc)}
+          onNavigatePublic={(target) => {
+            setShowLogin(false);
+            navigateTo(target);
+          }}
         />
         <AnimatePresence>
           {legalModalDoc && (
@@ -1620,6 +1716,7 @@ export default function App() {
       isGlitching && "glitch-effect"
     )}>
       {/* Sidebar / Floating Dock Navigation */}
+      {!isReadingArticleOpen && (
       <nav 
         className="fixed left-1/2 -translate-x-1/2 z-50 w-[94vw] max-w-[440px] bg-card-bg/95 backdrop-blur-xl border border-app-border rounded-full px-2.5 py-1.5 flex items-center justify-between shadow-[0_12px_36px_rgba(31,30,27,0.12)] dark:shadow-[0_16px_40px_rgba(0,0,0,0.55)] transition-all"
         style={{ bottom: "calc(16px + env(safe-area-inset-bottom, 0px))" }}
@@ -1691,21 +1788,22 @@ export default function App() {
           </button>
 
           <button 
-            onClick={() => setActiveTab('settings')}
+            onClick={() => handleQuickAction('Reading')}
             className={cn(
               "flex flex-col items-center justify-center gap-0.5 py-1 rounded-2xl transition-all relative group w-full cursor-pointer",
-              (activeTab === 'settings' || activeTab === 'profile') ? "text-accent font-black" : "text-text-muted hover:text-text-main"
+              activeTab === 'reading' ? "text-accent font-black" : "text-text-muted hover:text-text-main"
             )}
-            title="Settings & Profile"
+            title="Reading"
           >
-            <Settings className="w-5 h-5" />
-            <span className="text-[9px] font-extrabold tracking-wider uppercase opacity-95">Settings</span>
-            {(activeTab === 'settings' || activeTab === 'profile') && (
+            <BookOpen className="w-5 h-5" />
+            <span className="text-[9px] font-extrabold tracking-wider uppercase opacity-95">Reading</span>
+            {activeTab === 'reading' && (
               <motion.div layoutId="nav-pill" className="absolute -bottom-1 w-1.5 h-1.5 bg-accent rounded-full" />
             )}
           </button>
         </div>
       </nav>
+      )}
 
       <Suspense fallback={<WorkspaceSkeleton />}>
         <main className="max-w-[680px] mx-auto pt-4 sm:pt-6 pb-[calc(132px+env(safe-area-inset-bottom,0px))] px-4 sm:px-5 relative z-10">
@@ -1736,12 +1834,12 @@ export default function App() {
             initial={{ opacity: 0, y: -16 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ type: "spring", stiffness: 300, damping: 25 }}
-            className="flex flex-col gap-4 mb-6 relative z-10"
+            className="flex flex-col gap-3 mb-5 relative z-10"
           >
-            {/* Row 1: Logo Brand & Streak Badge */}
-            <div className="flex items-center justify-between">
+            {/* Row 1: Logo Brand, Streak Badge & Top-Right Menu */}
+            <div className="flex items-center justify-between gap-2">
               <div 
-                className="flex items-center gap-2 cursor-pointer group" 
+                className="flex items-center gap-2 cursor-pointer group shrink-0" 
                 onClick={() => navigateTo('landing')}
                 title="Talky Bean Home"
               >
@@ -1750,80 +1848,60 @@ export default function App() {
                 </h1>
               </div>
 
-              <motion.span 
-                whileHover={{ scale: 1.04 }}
-                className="text-xs font-black uppercase tracking-wider px-3.5 py-1.5 rounded-full bg-orange-500/10 dark:bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/30 flex items-center gap-1.5 shadow-xs tabular-nums"
-              >
+              <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
                 <motion.span 
-                  animate={{ scale: [1, 1.25, 1] }} 
-                  transition={{ repeat: Infinity, duration: 2 }}
+                  whileHover={{ scale: 1.04 }}
+                  className="text-xs font-black uppercase tracking-wider px-3.5 py-1.5 rounded-full bg-orange-500/10 dark:bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/30 flex items-center gap-1.5 shadow-xs tabular-nums whitespace-nowrap"
                 >
-                  🔥
-                </motion.span> 
-                {calculatedStreak} {calculatedStreak === 1 ? 'DAY' : 'DAYS'} STREAK
-              </motion.span>
+                  <motion.span 
+                    animate={{ scale: [1, 1.25, 1] }} 
+                    transition={{ repeat: Infinity, duration: 2 }}
+                  >
+                    🔥
+                  </motion.span> 
+                  {calculatedStreak} {calculatedStreak === 1 ? 'DAY' : 'DAYS'} STREAK
+                </motion.span>
+
+                <button
+                  onClick={() => setActiveTab('settings')}
+                  aria-label="Open Settings Menu"
+                  title="Settings"
+                  className={cn(
+                    "min-h-[40px] min-w-[40px] -mr-1.5 flex items-center justify-center rounded-xl transition-colors cursor-pointer shrink-0",
+                    (activeTab === 'settings' || activeTab === 'profile')
+                      ? "text-accent bg-accent/10"
+                      : "text-text-main/85 hover:text-text-main hover:bg-card-bg/70"
+                  )}
+                >
+                  <Menu className="w-6 h-6" strokeWidth={2} />
+                </button>
+              </div>
             </div>
 
-            {/* Row 2: User Greeting */}
-            <p className="text-text-muted text-sm sm:text-base font-medium leading-snug">
-              {GREETINGS[currentLanguage] || 'Hello'}, <span className="text-text-main font-bold">{user?.displayName || 'Learner'}</span> — ready today for today's practice session?
-            </p>
-
-            {/* Row 3: Target Language, Framework, and Settings cards */}
-            <div className="grid grid-cols-[1fr_1fr_auto] gap-2.5 items-stretch">
+            {/* Row 2: Language Flag + Compact Greeting & Motivational Tagline */}
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
               <button
+                type="button"
                 onClick={() => setActiveTab('settings')}
-                className="flex items-center gap-3 p-2.5 sm:p-3 rounded-2xl border border-app-border bg-card-bg hover:border-accent/40 shadow-subtle transition-all text-left group cursor-pointer"
-                title="Switch Target Language in Settings"
+                aria-label={`Learning ${SUPPORTED_LANGUAGES.find(l => l.code === currentLanguage)?.name || currentLanguage} (CEFR ${level}). Tap to change language or level.`}
+                title={`Learning ${SUPPORTED_LANGUAGES.find(l => l.code === currentLanguage)?.name || currentLanguage} • CEFR ${level}`}
+                className="text-2xl sm:text-[26px] leading-none drop-shadow-sm shrink-0 hover:scale-110 active:scale-95 transition-transform cursor-pointer focus:outline-none"
               >
-                <span className="text-2xl drop-shadow-sm shrink-0">
-                  {SUPPORTED_LANGUAGES.find(l => l.code === currentLanguage)?.flag || '🌐'}
+                {SUPPORTED_LANGUAGES.find(l => l.code === currentLanguage)?.flag || '🌐'}
+              </button>
+              <p className="text-[15px] sm:text-lg leading-snug tracking-tight min-w-0">
+                <span className="text-text-main font-bold">
+                  {GREETINGS[currentLanguage] || 'Hello'}, {user?.displayName || 'Learner'}
                 </span>
-                <div className="flex flex-col min-w-0">
-                  <span className="text-[9px] font-black uppercase tracking-wider text-text-muted group-hover:text-accent transition-colors truncate">
-                    Target Language
-                  </span>
-                  <span className="text-xs sm:text-sm font-bold text-text-main truncate">
-                    {SUPPORTED_LANGUAGES.find(l => l.code === currentLanguage)?.name || currentLanguage}
-                  </span>
-                </div>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('settings')}
-                className="flex items-center gap-3 p-2.5 sm:p-3 rounded-2xl border border-app-border bg-card-bg hover:border-accent/40 shadow-subtle transition-all text-left group cursor-pointer"
-                title="Change CEFR Level in Settings"
-              >
-                <div className="w-8 h-8 rounded-xl bg-orange-500/10 text-orange-500 flex items-center justify-center shrink-0">
-                  <Languages size={16} />
-                </div>
-                <div className="flex flex-col min-w-0">
-                  <span className="text-[9px] font-black uppercase tracking-wider text-text-muted group-hover:text-accent transition-colors truncate">
-                    Framework
-                  </span>
-                  <span className="text-xs sm:text-sm font-extrabold text-text-main truncate tabular-nums">
-                    CEFR {level}
-                  </span>
-                </div>
-              </button>
-
-              <button
-                onClick={() => setActiveTab('settings')}
-                className={cn(
-                  "w-12 sm:w-13 flex items-center justify-center rounded-2xl border transition-all cursor-pointer shadow-subtle",
-                  (activeTab === 'settings' || activeTab === 'profile')
-                    ? "bg-accent text-white border-accent shadow-accent/20"
-                    : "bg-card-bg border-app-border text-text-muted hover:text-text-main hover:border-accent/40"
-                )}
-                title="Settings & Profile"
-              >
-                <Settings size={20} className="hover:rotate-45 transition-transform duration-300" />
-              </button>
+                <span className="text-orange-600 dark:text-[#E58D35] font-medium">
+                  {' '}— Just DON’T Quit
+                </span>
+              </p>
             </div>
           </motion.header>
 
         <AnimatePresence mode="wait">
-          {((!isSpeaking || !selectedScenario) && !isListeningOpen && !isReadingOpen && !isGrammarOpen && !isExerciseOpen && activeTab === 'dashboard') && (
+          {((!isSpeaking || !selectedScenario) && !isListeningOpen && !isGrammarOpen && !isExerciseOpen && activeTab === 'dashboard') && (
             <motion.div 
               key="dashboard"
               initial="hidden"
@@ -2612,6 +2690,29 @@ export default function App() {
             </motion.div>
           )}
 
+          {activeTab === 'reading' && (
+            <motion.div 
+              key="reading"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+            >
+              <ReadingInterface 
+                key={`${currentLanguage}-${level}`}
+                embedded
+                level={level}
+                language={currentLanguage}
+                onClose={() => setActiveTab('dashboard')}
+                onActiveModuleChange={setIsReadingArticleOpen}
+                onProgressUpdate={(score) => updateProgress(0, 0, 1, score)}
+                onNewWord={handleNewWord}
+                user={user}
+                onRequireLogin={() => setShowLogin(true)}
+              />
+            </motion.div>
+          )}
+
           {(activeTab === 'settings' || activeTab === 'profile') && (
             <motion.div 
               key="settings"
@@ -2642,10 +2743,11 @@ export default function App() {
                     window.location.reload();
                   }}
                   onViewLegal={(doc) => setLegalModalDoc(doc)}
-                  onOpenSupport={() => {
+                  onOpenSupport={(initialView = 'list') => {
                     if (!user) {
                       setShowLogin(true);
                     } else {
+                      setSupportModalInitialView(initialView);
                       setShowSupportModal(true);
                     }
                   }}
@@ -2654,6 +2756,14 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {activeTab === 'dashboard' && (
+          <PublicTrustFooter
+            onNavigate={(target) => navigateTo(target)}
+            compact
+            className="mt-10 pb-28"
+          />
+        )}
       </main>
       </Suspense>
 
@@ -2720,21 +2830,6 @@ export default function App() {
             level={level}
             language={currentLanguage}
             onClose={() => setIsGrammarOpen(false)}
-            onProgressUpdate={(score) => updateProgress(0, 0, 1, score)}
-            onNewWord={handleNewWord}
-            user={user}
-            onRequireLogin={() => setShowLogin(true)}
-          />
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {isReadingOpen && (
-          <ReadingInterface 
-            key={`${currentLanguage}-${level}`}
-            level={level}
-            language={currentLanguage}
-            onClose={() => setIsReadingOpen(false)}
             onProgressUpdate={(score) => updateProgress(0, 0, 1, score)}
             onNewWord={handleNewWord}
             user={user}
@@ -2856,6 +2951,7 @@ export default function App() {
         {showSupportModal && (
           <CustomerComplaintModal
             user={user}
+            initialView={supportModalInitialView}
             onClose={() => setShowSupportModal(false)}
           />
         )}

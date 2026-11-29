@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { ShieldCheck, FileText, ArrowLeft, ExternalLink, Printer, Check, Copy } from 'lucide-react';
 import { TERMS_AND_CONDITIONS, PRIVACY_POLICY, LegalDocument } from '../data/legalDocuments';
+import { applyRouteSeoMetadata } from '../utils/seo';
 
 interface LegalDocumentViewProps {
   initialDocument?: 'terms' | 'privacy';
@@ -24,7 +25,19 @@ export function LegalDocumentView({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [initialDocument]);
 
+  const handleTabSwitch = (nextTab: 'terms' | 'privacy') => {
+    setActiveTab(nextTab);
+    if (!isModal && typeof window !== 'undefined') {
+      const targetPath = nextTab === 'terms' ? '/terms' : '/privacy';
+      if (window.location.pathname !== targetPath) {
+        window.history.replaceState({}, '', targetPath);
+      }
+      applyRouteSeoMetadata(nextTab);
+    }
+  };
+
   const doc: LegalDocument = activeTab === 'terms' ? TERMS_AND_CONDITIONS : PRIVACY_POLICY;
+  const ContainerTag = isModal ? 'div' : 'main';
 
   const handleCopyLink = () => {
     if (typeof window !== 'undefined') {
@@ -43,7 +56,7 @@ export function LegalDocumentView({
   };
 
   const containerContent = (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8">
+    <ContainerTag className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8">
       {/* Top Header & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-app-border/40 pb-6">
         <div className="flex items-center gap-3">
@@ -64,7 +77,7 @@ export function LegalDocumentView({
               </span>
             </div>
             <p className="text-xs text-text-muted mt-0.5">
-              Effective & Last Updated: {doc.effectiveDate}
+              Effective: {doc.effectiveDate} • Last Updated: {doc.lastUpdated}
             </p>
           </div>
         </div>
@@ -73,7 +86,7 @@ export function LegalDocumentView({
           {/* Document Switcher Tabs */}
           <div className="bg-card-soft p-1 rounded-2xl border border-app-border flex items-center gap-1">
             <button
-              onClick={() => setActiveTab('terms')}
+              onClick={() => handleTabSwitch('terms')}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                 activeTab === 'terms'
                   ? 'bg-accent text-white shadow-sm'
@@ -84,7 +97,7 @@ export function LegalDocumentView({
               <span>Terms of Use</span>
             </button>
             <button
-              onClick={() => setActiveTab('privacy')}
+              onClick={() => handleTabSwitch('privacy')}
               className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                 activeTab === 'privacy'
                   ? 'bg-accent text-white shadow-sm'
@@ -165,7 +178,7 @@ export function LegalDocumentView({
         <p>© {new Date().getFullYear()} Talky Bean. All rights reserved.</p>
         <div className="flex items-center gap-4">
           <button
-            onClick={() => setActiveTab(activeTab === 'terms' ? 'privacy' : 'terms')}
+            onClick={() => handleTabSwitch(activeTab === 'terms' ? 'privacy' : 'terms')}
             className="font-bold text-accent hover:underline cursor-pointer"
           >
             Switch to {activeTab === 'terms' ? 'Privacy Policy' : 'Terms of Use'} →
@@ -180,7 +193,7 @@ export function LegalDocumentView({
           )}
         </div>
       </div>
-    </div>
+    </ContainerTag>
   );
 
   if (isModal) {
