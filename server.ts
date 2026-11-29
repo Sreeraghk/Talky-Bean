@@ -162,7 +162,7 @@ async function startServer() {
   // Treat bundled dist-server/server.cjs execution as production even if NODE_ENV was omitted by the host
   const isProdEnv =
     process.env.NODE_ENV === "production" ||
-    process.argv.some((arg) => arg.endsWith("server.cjs"));
+    process.argv.some((arg) => arg.endsWith("server.cjs") || arg.endsWith("server.js"));
   const frameAncestorsPolicy = isProdEnv
     ? RUNTIME_CONFIG.cspFrameAncestorsProd
     : RUNTIME_CONFIG.cspFrameAncestorsDev;
