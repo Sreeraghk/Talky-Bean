@@ -1,11 +1,24 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, Plugin} from 'vite';
+
+function stripDevUploadArtifacts(): Plugin {
+  return {
+    name: 'strip-dev-upload-artifacts',
+    closeBundle() {
+      const aistudioAssetsDir = path.resolve(__dirname, 'dist', 'assets', 'aistudio');
+      if (fs.existsSync(aistudioAssetsDir)) {
+        fs.rmSync(aistudioAssetsDir, {recursive: true, force: true});
+      }
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), stripDevUploadArtifacts()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

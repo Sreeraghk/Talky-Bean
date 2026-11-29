@@ -18,6 +18,7 @@ import {
   Megaphone
 } from 'lucide-react';
 import { CloudStatsService } from '../../services/CloudStatsService';
+import { ApiService } from '../../services/ApiService';
 import type { UserRecord } from '../AdminDashboard';
 
 export type BroadcastAudience =
@@ -146,7 +147,7 @@ export function AdminBroadcastPanel({
     setLoadingHistory(true);
     try {
       const idToken = await CloudStatsService.getIdToken();
-      const res = await fetch('/api/admin/messages', {
+      const res = await fetch(ApiService.getEndpointUrl('/api/admin/messages'), {
         headers: {
           Authorization: `Bearer ${idToken}`
         }
@@ -270,7 +271,7 @@ export function AdminBroadcastPanel({
     onError('');
     try {
       const idToken = await CloudStatsService.getIdToken();
-      const res = await fetch('/api/admin/messages/send', {
+      const res = await fetch(ApiService.getEndpointUrl('/api/admin/messages/send'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

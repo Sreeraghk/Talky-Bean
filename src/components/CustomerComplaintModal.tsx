@@ -6,6 +6,7 @@ import {
   ShieldAlert, User, HelpCircle, ArrowLeft
 } from 'lucide-react';
 import { CloudStatsService } from '../services/CloudStatsService';
+import { ApiService } from '../services/ApiService';
 
 export interface ComplaintMessage {
   id: string;
@@ -70,7 +71,7 @@ export function CustomerComplaintModal({ onClose, user, initialView = 'list' }: 
     setErrorMsg('');
     try {
       const idToken = await user.getIdToken();
-      const res = await fetch('/api/complaints/my', {
+      const res = await fetch(ApiService.getEndpointUrl('/api/complaints/my'), {
         headers: {
           'Authorization': `Bearer ${idToken}`
         }
@@ -117,7 +118,7 @@ export function CustomerComplaintModal({ onClose, user, initialView = 'list' }: 
     setErrorMsg('');
     try {
       const idToken = await user.getIdToken();
-      const res = await fetch('/api/complaints', {
+      const res = await fetch(ApiService.getEndpointUrl('/api/complaints'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -157,7 +158,7 @@ export function CustomerComplaintModal({ onClose, user, initialView = 'list' }: 
     setSubmitting(true);
     try {
       const idToken = await user.getIdToken();
-      const res = await fetch(`/api/complaints/${selectedTicket.id}/message`, {
+      const res = await fetch(ApiService.getEndpointUrl(`/api/complaints/${selectedTicket.id}/message`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -10,6 +10,7 @@ import { LocalizationService, NATIVE_LANGUAGE_NAMES, NATIVE_LANGUAGE_FLAGS } fro
 import { SUPPORTED_LANGUAGES } from '../config/languages';
 import { platformService } from '../services/PlatformService';
 import { UniversalAuthAdapter } from '../services/UniversalAuthAdapter';
+import { ApiService } from '../services/ApiService';
 import { cn } from '../lib/utils';
 
 interface OnboardingWizardProps {
@@ -179,7 +180,7 @@ export function OnboardingWizard({ onComplete, onViewLegal }: OnboardingWizardPr
 
       try {
         const idToken = await currentUser.getIdToken();
-        await fetch('/api/user/confirm-age', {
+        await fetch(ApiService.getEndpointUrl('/api/user/confirm-age'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

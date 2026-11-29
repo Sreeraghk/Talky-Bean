@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { ShieldAlert, AlertTriangle, CheckCircle, ArrowRight, Lock, Ban } from 'lucide-react';
 import { CloudStatsService } from '../services/CloudStatsService';
+import { ApiService } from '../services/ApiService';
 
 interface AgeVerificationModalProps {
   onConfirmed: () => void;
@@ -29,7 +30,7 @@ export function AgeVerificationModal({ onConfirmed, onUnderAgeBlocked, user }: A
       if (user) {
         try {
           const idToken = await user.getIdToken();
-          const response = await fetch('/api/user/confirm-age', {
+          const response = await fetch(ApiService.getEndpointUrl('/api/user/confirm-age'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',

@@ -362,7 +362,8 @@ export class CloudStatsService {
       const idToken = await this.currentUser.getIdToken(true);
 
       // 2. Call server-authoritative deletion endpoint
-      const response = await fetch('/api/user/delete-account', {
+      const { ApiService } = await import('./ApiService');
+      const response = await fetch(ApiService.getEndpointUrl('/api/user/delete-account'), {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${idToken}`,

@@ -266,10 +266,11 @@ export class ReferralBillingEngine {
     this.treeLedger =
       params.treeLedger || new ReferralTreeLedgerService({ adminDb: params.adminDb });
     this.firestoreAvailable = Boolean(params.adminDb);
+    const defaultShareOrigin = (process.env.APP_URL || "https://talkybean.com").replace(/\/+$/, "");
     this.shareBaseUrl = (
       params.shareBaseUrl ||
       process.env.REFERRAL_SHARE_BASE_URL ||
-      "https://talkybean.app/r"
+      `${defaultShareOrigin}/r`
     ).replace(/\/+$/, "");
 
     const configuredPersist =

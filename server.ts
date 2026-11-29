@@ -1,3 +1,4 @@
+import "dotenv/config";
 import express from "express";
 import path from "path";
 import fs from "fs";
@@ -83,9 +84,10 @@ const auditLogStore: PaymentAuditLog[] = [];
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const parsedPort = Number.parseInt(process.env.PORT || "3000", 10);
+  const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
 
-  // Trust reverse proxy hop(s) (Cloud Run / Render / Nginx) so express-rate-limit resolves real client IPs safely
+  // Trust reverse proxy hop(s) (Hostinger / Nginx / Cloud Run / Render) so express-rate-limit resolves real client IPs safely
   const parsedProxyHops = parseInt(process.env.TRUST_PROXY_HOPS || "1", 10);
   app.set("trust proxy", Number.isFinite(parsedProxyHops) && parsedProxyHops >= 0 ? parsedProxyHops : 1);
 
@@ -157,7 +159,10 @@ async function startServer() {
   });
 
   // HTTP Security Headers (CSP, HSTS, X-XSS-Protection: 0, Clickjacking & MIME Sniffing Guards)
-  const isProdEnv = process.env.NODE_ENV === "production";
+  // Treat bundled dist-server/server.cjs execution as production even if NODE_ENV was omitted by the host
+  const isProdEnv =
+    process.env.NODE_ENV === "production" ||
+    process.argv.some((arg) => arg.endsWith("server.cjs"));
   const frameAncestorsPolicy = process.env.CSP_FRAME_ANCESTORS
     || (isProdEnv ? "'self'" : "'self' https://aistudio.google.com https://*.googleusercontent.com https://*.google.com");
   const scriptSrcPolicy = isProdEnv
@@ -203,6 +208,45 @@ async function startServer() {
     res.setHeader("Content-Security-Policy", cspHeaderValue);
     if (req.secure || req.headers["x-forwarded-proto"] === "https") {
       res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+    next();
+  });
+
+  // Never serve unreferenced workspace upload artifacts over HTTP
+  app.use("/assets/aistudio", (_req, res) => {
+    res.status(404).type("text/plain; charset=utf-8").send("Not Found");
+  });
+
+  // Explicit CORS allowlist for /api/* (supports same-origin, split frontend/backend, and Capacitor mobile)
+  const allowedCorsOrigins = new Set<string>([
+    "https://talkybean.com",
+    "https://www.talkybean.com",
+    "capacitor://localhost",
+    "https://localhost",
+    "http://localhost"
+  ]);
+  if (process.env.APP_URL) {
+    try {
+      allowedCorsOrigins.add(new URL(process.env.APP_URL).origin);
+    } catch {}
+  }
+  if (process.env.CORS_ALLOWED_ORIGINS) {
+    process.env.CORS_ALLOWED_ORIGINS.split(",")
+      .map((o) => o.trim().replace(/\/+$/, ""))
+      .filter(Boolean)
+      .forEach((o) => allowedCorsOrigins.add(o));
+  }
+
+  app.use("/api", (req, res, next) => {
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin.replace(/\/+$/, "") : "";
+    if (origin && (allowedCorsOrigins.has(origin) || !isProdEnv)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Device-Fingerprint");
+    }
+    if (req.method === "OPTIONS") {
+      return res.status(204).end();
     }
     next();
   });
@@ -360,7 +404,7 @@ async function startServer() {
         httpOptions: {
           timeout: 120000,
           headers: {
-            'User-Agent': 'aistudio-build',
+            'User-Agent': 'TalkyBean-Server/1.0',
           }
         }
       });
@@ -4088,14 +4132,6 @@ Respond strictly with valid JSON adhering to this schema:
     }
   });
 
-  // Handle CORS preflight for all /api endpoints
-  app.options("/api/*", (_req, res) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-    res.status(204).end();
-  });
-
   // Strict API 404 handler: Under NO circumstances allow any /api/* request to fall through to Vite SPA or index.html
   app.all("/api/*", (req, res) => {
     res.status(404).json({
@@ -4378,7 +4414,7 @@ Respond strictly with valid JSON adhering to this schema:
   app.get("/.well-known/mcp.json", spaStaticLimiter, serveMcpServerCard);
 
   // Vite integration and static asset hosting with server-side per-route SEO injection
-  if (process.env.NODE_ENV !== "production") {
+  if (!isProdEnv) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -4413,7 +4449,8 @@ Respond strictly with valid JSON adhering to this schema:
     app.use(express.static(distPath, {
       maxAge: '1y',
       immutable: true,
-      index: false
+      index: false,
+      dotfiles: 'ignore'
     }));
     app.get('*', spaStaticLimiter, (req, res) => {
       const canonicalBase = getCanonicalBase();

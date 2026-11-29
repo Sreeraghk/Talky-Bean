@@ -9,6 +9,7 @@ import { CloudStatsService } from '../services/CloudStatsService';
 import { UniversalAuthAdapter } from '../services/UniversalAuthAdapter';
 import { platformService } from '../services/PlatformService';
 import { ReferralService } from '../services/ReferralService';
+import { ApiService } from '../services/ApiService';
 import { PublicTrustFooter, PublicNavTarget } from './PublicTrustFooter';
 
 interface LoginScreenProps {
@@ -117,7 +118,7 @@ export function LoginScreen({ onSuccess, onCancel, onViewLegal, onNavigatePublic
           }));
           try {
             const idToken = await user.getIdToken();
-            await fetch('/api/user/confirm-age', {
+            await fetch(ApiService.getEndpointUrl('/api/user/confirm-age'), {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',

@@ -1,4 +1,5 @@
 import { CloudStatsService } from './CloudStatsService';
+import { ApiService } from './ApiService';
 import { platformService } from './PlatformService';
 import type { AppNotification } from './ReferralService';
 
@@ -127,7 +128,7 @@ export class DeviceNotificationService {
     try {
       const idToken = await CloudStatsService.getIdToken();
       if (!idToken) return;
-      await fetch('/api/notifications/device-token', {
+      await fetch(ApiService.getEndpointUrl('/api/notifications/device-token'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

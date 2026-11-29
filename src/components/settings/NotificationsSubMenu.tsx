@@ -22,6 +22,7 @@ import {
   X,
   Loader2
 } from 'lucide-react';
+import { ApiService } from '../../services/ApiService';
 import {
   AppNotification,
   NotificationAttachment,
@@ -244,7 +245,7 @@ export function NotificationsSubMenu({
         onToast?.('Please sign in again to view attachments.');
         return;
       }
-      const res = await fetch(att.url, {
+      const res = await fetch(ApiService.getEndpointUrl(att.url), {
         headers: {
           Authorization: `Bearer ${idToken}`
         }

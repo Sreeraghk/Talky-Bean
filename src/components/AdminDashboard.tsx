@@ -14,6 +14,7 @@ import {
   ResponsiveContainer, PieChart, Pie, Cell, Legend 
 } from 'recharts';
 import { CloudStatsService } from '../services/CloudStatsService';
+import { ApiService } from '../services/ApiService';
 import { AdminBroadcastPanel } from './admin/AdminBroadcastPanel';
 import { AdminReferralTreePanel } from './admin/AdminReferralTreePanel';
 import { AdminSupportSafetyPanel } from './admin/AdminSupportSafetyPanel';
@@ -114,7 +115,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setErrorMsg('');
     try {
       const idToken = await CloudStatsService.getIdToken();
-      const res = await fetch('/api/admin/complaints', {
+      const res = await fetch(ApiService.getEndpointUrl('/api/admin/complaints'), {
         headers: {
           'Authorization': `Bearer ${idToken}`
         }
@@ -141,7 +142,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setErrorMsg('');
     try {
       const idToken = await CloudStatsService.getIdToken();
-      const res = await fetch(`/api/admin/complaints/${ticketId}/update`, {
+      const res = await fetch(ApiService.getEndpointUrl(`/api/admin/complaints/${ticketId}/update`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

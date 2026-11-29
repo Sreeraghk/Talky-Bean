@@ -3,6 +3,7 @@ import { MultilingualLemmatizer } from './lemmatizer';
 import { defaultStorageAdapter } from './storageAdapter';
 import { extractDictionaryVocabulary } from '../../data/reading/dictionary';
 import { getReadingLengthProfile } from '../../data/reading/types';
+import { ApiService } from '../ApiService';
 
 const VOCAB_CACHE_KEY = 'talkybean_vocab_cache_v1';
 
@@ -394,8 +395,8 @@ export class DictionaryService {
       }
 
       const endpoint = typeof window !== 'undefined'
-        ? '/api/ai/vocab-batch'
-        : (process.env.APP_URL ? `${process.env.APP_URL}/api/ai/vocab-batch` : null);
+        ? ApiService.getEndpointUrl('/api/ai/vocab-batch')
+        : (typeof process !== 'undefined' && process.env?.APP_URL ? `${process.env.APP_URL}/api/ai/vocab-batch` : null);
 
       if (endpoint && selectedBatch.length > 0) {
         try {
