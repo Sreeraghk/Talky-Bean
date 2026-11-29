@@ -23,6 +23,7 @@ import { BUSINESS_INFO, getPublicContactEmail } from "./src/config/businessInfo"
 import { ROUTE_SEO_MAP, resolveSeoRouteFromPath } from "./src/utils/seo";
 import { SUPPORTED_LANGUAGES } from "./src/config/languages";
 import { TERMS_AND_CONDITIONS, PRIVACY_POLICY } from "./src/data/legalDocuments";
+import { RUNTIME_CONFIG } from "./server/config/runtimeConfig";
 
 // Initialize Firebase Admin SDK for Cloud Run / Server-side Firestore provisioning and ID-token verification
 let adminDb: AdminFirestore | null = null;
@@ -39,9 +40,9 @@ try {
     }
   }
 
-  // Authoritative project ID: Env variable or client applet config (e.g. "dependable-epigram-mcf5x")
-  const targetProjectId = process.env.FIREBASE_PROJECT_ID || firebaseConfig?.projectId || "dependable-epigram-mcf5x";
-  const targetDatabaseId = firebaseConfig?.firestoreDatabaseId || process.env.FIRESTORE_DATABASE_ID;
+  // Authoritative project & database IDs from client applet config or built-in defaults
+  const targetProjectId = firebaseConfig?.projectId || RUNTIME_CONFIG.firebase.defaultProjectId;
+  const targetDatabaseId = firebaseConfig?.firestoreDatabaseId || RUNTIME_CONFIG.firebase.defaultDatabaseId;
 
   if (!getAdminApps().length) {
     initAdminApp({
@@ -87,9 +88,8 @@ async function startServer() {
   const parsedPort = Number.parseInt(process.env.PORT || "3000", 10);
   const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
 
-  // Trust reverse proxy hop(s) (Hostinger / Nginx / Cloud Run / Render) so express-rate-limit resolves real client IPs safely
-  const parsedProxyHops = parseInt(process.env.TRUST_PROXY_HOPS || "1", 10);
-  app.set("trust proxy", Number.isFinite(parsedProxyHops) && parsedProxyHops >= 0 ? parsedProxyHops : 1);
+  // Trust reverse proxy hop (Hostinger / Nginx / Cloud Run / Render) so express-rate-limit resolves real client IPs safely
+  app.set("trust proxy", RUNTIME_CONFIG.trustProxyHops);
 
   // =========================================================================
   // EXPRESS-RATE-LIMIT MIDDLEWARE TIERS (CodeQL js/missing-rate-limiting)
@@ -163,8 +163,9 @@ async function startServer() {
   const isProdEnv =
     process.env.NODE_ENV === "production" ||
     process.argv.some((arg) => arg.endsWith("server.cjs"));
-  const frameAncestorsPolicy = process.env.CSP_FRAME_ANCESTORS
-    || (isProdEnv ? "'self'" : "'self' https://aistudio.google.com https://*.googleusercontent.com https://*.google.com");
+  const frameAncestorsPolicy = isProdEnv
+    ? RUNTIME_CONFIG.cspFrameAncestorsProd
+    : RUNTIME_CONFIG.cspFrameAncestorsDev;
   const scriptSrcPolicy = isProdEnv
     ? "'self' https://apis.google.com https://accounts.google.com https://appleid.cdn-apple.com https://*.dodopayments.com"
     : "'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://accounts.google.com https://appleid.cdn-apple.com https://*.dodopayments.com";
@@ -217,25 +218,8 @@ async function startServer() {
     res.status(404).type("text/plain; charset=utf-8").send("Not Found");
   });
 
-  // Explicit CORS allowlist for /api/* (supports same-origin, split frontend/backend, and Capacitor mobile)
-  const allowedCorsOrigins = new Set<string>([
-    "https://talkybean.com",
-    "https://www.talkybean.com",
-    "capacitor://localhost",
-    "https://localhost",
-    "http://localhost"
-  ]);
-  if (process.env.APP_URL) {
-    try {
-      allowedCorsOrigins.add(new URL(process.env.APP_URL).origin);
-    } catch {}
-  }
-  if (process.env.CORS_ALLOWED_ORIGINS) {
-    process.env.CORS_ALLOWED_ORIGINS.split(",")
-      .map((o) => o.trim().replace(/\/+$/, ""))
-      .filter(Boolean)
-      .forEach((o) => allowedCorsOrigins.add(o));
-  }
+  // Explicit CORS allowlist for /api/* (supports talkybean.com, www, and Capacitor mobile)
+  const allowedCorsOrigins = new Set<string>(RUNTIME_CONFIG.allowedCorsOrigins);
 
   app.use("/api", (req, res, next) => {
     const origin = typeof req.headers.origin === "string" ? req.headers.origin.replace(/\/+$/, "") : "";
@@ -311,8 +295,8 @@ async function startServer() {
   // Server-authoritative Administrator Verification Helper
   function isServerAdmin(authUser: { uid: string; email?: string; emailVerified?: boolean } | null): boolean {
     if (!authUser) return false;
-    const adminUid = process.env.ADMIN_UID || 'jruhO3mtqrcBDUxJ2CuPJhs2clf1';
-    const adminEmail = (process.env.ADMIN_EMAIL || 'sreeraghk@gmail.com').toLowerCase();
+    const adminUid = RUNTIME_CONFIG.admin.uid;
+    const adminEmail = RUNTIME_CONFIG.admin.email.toLowerCase();
     return (
       authUser.uid === adminUid ||
       (authUser.emailVerified === true && !!authUser.email && authUser.email.toLowerCase() === adminEmail)
@@ -1044,7 +1028,7 @@ async function startServer() {
             },
             product_id: targetPlan,
             payment_link: true,
-            return_url: `${process.env.APP_URL || 'https://talkybean.com'}/?payment=success`,
+            return_url: `${RUNTIME_CONFIG.appOrigin}/?payment=success`,
             metadata: {
               userId: authUser.uid,
               userEmail: authUser.email || '',
@@ -1087,7 +1071,7 @@ async function startServer() {
       } else {
         // Safe Sandbox Checkout response when API secret is not configured in Cloud Run env
         const sandboxSubId = `sub_sandbox_${Date.now()}`;
-        const mockCheckoutUrl = `${process.env.APP_URL || ''}/?sandbox_checkout=true&userId=${authUser.uid}&plan=${targetPlan}`;
+        const mockCheckoutUrl = `/?sandbox_checkout=true&userId=${authUser.uid}&plan=${targetPlan}`;
         
         // Log transaction intent for GST & statutory audit
         auditLogStore.push({
@@ -2372,37 +2356,14 @@ async function startServer() {
    * (e.g. recent 503) are deferred to the tail so they are bypassed in 0ms.
    */
   function getCandidateModelChain(requestedModel?: string): string[] {
-    const envPrimary = process.env.GEMINI_MODEL?.trim();
-    const envFallbacks = process.env.GEMINI_FALLBACK_MODELS
-      ? process.env.GEMINI_FALLBACK_MODELS.split(",").map(m => m.trim()).filter(Boolean)
-      : [];
-
     // Complete dynamic descending Flash hierarchy:
     // Newest Flash alias -> 3.8 Flash -> 3.7 Flash -> 3.6 Flash -> 3.5 Flash floor
-    const defaultChain = [
-      "gemini-flash-latest",
-      "gemini-3.8-flash",
-      "gemini-3.7-flash",
-      "gemini-3.6-flash",
-      "gemini-3.5-flash"
-    ];
+    const defaultChain = [...RUNTIME_CONFIG.geminiModelChain];
     const candidates: string[] = [];
 
     // 1. Requested model if specified and meets quality floor
     if (requestedModel && isModelMeetsQualityFloor(requestedModel)) {
       candidates.push(requestedModel);
-    }
-
-    // 2. Primary model (env override if meets quality floor)
-    if (envPrimary && isModelMeetsQualityFloor(envPrimary)) {
-      candidates.push(envPrimary);
-    }
-
-    // 3. Fallback models configured in env
-    for (const m of envFallbacks) {
-      if (isModelMeetsQualityFloor(m)) {
-        candidates.push(m);
-      }
     }
 
     // 4. Default safety descending chain
@@ -2507,41 +2468,7 @@ async function startServer() {
   // =========================================================================
   // GENEROUS YET BANKRUPTCY-PROOF AI TOKEN BUDGET & SPEND-CAP SYSTEM
   // =========================================================================
-  const parsePositiveIntEnv = (envName: string, fallback: number): number => {
-    const raw = process.env[envName];
-    if (!raw) return fallback;
-    const parsed = parseInt(raw, 10);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-  };
-
-  const AI_TOKEN_CONFIG = {
-    // Global bankruptcy-proof kill switch across ALL users + guests combined
-    maxDailyGlobalTokens: parsePositiveIntEnv("MAX_DAILY_GLOBAL_TOKENS", 5_000_000),
-    maxMonthlyGlobalTokens: parsePositiveIntEnv("MAX_MONTHLY_GLOBAL_TOKENS", 80_000_000),
-
-    // Authenticated learner allowances (generous for heavy daily language practice)
-    userDailyTokens: parsePositiveIntEnv("AI_USER_DAILY_TOKEN_LIMIT", 250_000),
-    userMonthlyTokens: parsePositiveIntEnv("AI_USER_MONTHLY_TOKEN_LIMIT", 4_000_000),
-    userWindowTokens: parsePositiveIntEnv("AI_USER_WINDOW_TOKEN_LIMIT", 45_000),
-    adminDailyTokens: parsePositiveIntEnv("AI_ADMIN_DAILY_TOKEN_LIMIT", 1_000_000),
-
-    // Unauthenticated guest allowances (tight per-IP caps)
-    guestDailyTokens: parsePositiveIntEnv("AI_GUEST_DAILY_TOKEN_LIMIT", 30_000),
-    guestMonthlyTokens: parsePositiveIntEnv("AI_GUEST_MONTHLY_TOKEN_LIMIT", 150_000),
-    guestWindowTokens: parsePositiveIntEnv("AI_GUEST_WINDOW_TOKEN_LIMIT", 12_000),
-    guestDailyRequests: parsePositiveIntEnv("AI_GUEST_DAILY_REQUEST_LIMIT", 40),
-
-    // Per-request input & output token guardrails
-    maxInputTokensUser: parsePositiveIntEnv("AI_MAX_INPUT_TOKENS_USER", 24_000),
-    maxInputTokensGuest: parsePositiveIntEnv("AI_MAX_INPUT_TOKENS_GUEST", 8_000),
-    maxOutputTokensStandard: parsePositiveIntEnv("AI_MAX_OUTPUT_TOKENS_STANDARD", 4_096),
-    maxOutputTokensLongForm: parsePositiveIntEnv("AI_MAX_OUTPUT_TOKENS_LONG_FORM", 8_192),
-    maxOutputTokensGuest: parsePositiveIntEnv("AI_MAX_OUTPUT_TOKENS_GUEST", 2_048),
-
-    // Sliding burst window duration (5 minutes)
-    windowMs: 5 * 60 * 1000,
-    firestoreSyncTtlMs: 60 * 1000
-  };
+  const AI_TOKEN_CONFIG = { ...RUNTIME_CONFIG.aiTokenLimits };
 
   interface TokenActor {
     type: "user" | "guest";
@@ -4159,7 +4086,7 @@ Respond strictly with valid JSON adhering to this schema:
   // SEO, GEO, MARKDOWN MIRRORS & READ-ONLY MCP SERVER CARD DISCOVERY ROUTES
   // =========================================================================
   const getCanonicalBase = () =>
-    (process.env.APP_URL || BUSINESS_INFO.defaultDomain || "https://talkybean.com").replace(/\/+$/, "");
+    (BUSINESS_INFO.defaultDomain || RUNTIME_CONFIG.appOrigin).replace(/\/+$/, "");
 
   const getContactEmailLine = () => {
     const activeEmail = getPublicContactEmail();

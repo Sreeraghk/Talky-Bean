@@ -6,11 +6,12 @@ import { GoogleGenAI, Type } from "@google/genai";
 import type { Firestore as AdminFirestore } from "firebase-admin/firestore";
 import type { ReferralBillingEngine } from "../referrals/referralService";
 import { buildDeterministicCustomerId } from "../referrals/referralTreeService";
+import { RUNTIME_CONFIG } from "../config/runtimeConfig";
 
 const SIX_MONTHS_MS = 180 * 24 * 60 * 60 * 1000;
 const SUPPORT_MODEL = "gemini-4-hydrogen";
-const ADMIN_EMAIL_LOWER = "sreeraghk@gmail.com";
-const DEFAULT_ADMIN_UID = "jruhO3mtqrcBDUxJ2CuPJhs2clf1";
+const ADMIN_EMAIL_LOWER: string = RUNTIME_CONFIG.admin.email.toLowerCase();
+const DEFAULT_ADMIN_UID: string = RUNTIME_CONFIG.admin.uid;
 
 export type SupportViolationCategory =
   | "NONE"
@@ -205,7 +206,6 @@ export class SupportChatbotService {
   private localStorePath: string | null;
   private encryptionKey: Buffer;
   private keyFingerprint: string;
-  private ephemeralKeyWarningLogged = false;
   private localState: LocalSupportChatStore = {
     archives: {},
     moderation: {},
@@ -222,30 +222,11 @@ export class SupportChatbotService {
     this.getAiClient = deps.getAiClient;
     this.referralEngine = deps.referralEngine;
 
-    const configuredPath = process.env.SUPPORT_CHAT_LOCAL_STORE_PATH;
-    this.localStorePath =
-      configuredPath === "memory"
-        ? null
-        : configuredPath || "/tmp/talkybean-support-chats.json";
+    this.localStorePath = RUNTIME_CONFIG.tempStoragePaths.supportChats;
 
-    // Derive 32-byte AES-256-GCM key strictly from server-side environment secret,
-    // with an in-memory random fallback for unconfigured preview runs.
-    const rawSecret = (process.env.SUPPORT_CHAT_ENCRYPTION_KEY || "").trim();
-    if (rawSecret.length >= 16) {
-      this.encryptionKey = crypto.scryptSync(
-        rawSecret,
-        "talkybean-support-chat-aes256gcm-v1",
-        32
-      );
-    } else {
-      this.encryptionKey = crypto.randomBytes(32);
-      if (!this.ephemeralKeyWarningLogged) {
-        this.ephemeralKeyWarningLogged = true;
-        console.warn(
-          "[SupportChat] SUPPORT_CHAT_ENCRYPTION_KEY not configured; using ephemeral in-memory AES-256-GCM key for this server runtime. Set SUPPORT_CHAT_ENCRYPTION_KEY in Secrets for cross-restart archive decryption."
-        );
-      }
-    }
+    // Automatically generate a fresh cryptographically random 32-byte AES-256-GCM key
+    // per server lifecycle (never hardcoded; no secret env var required).
+    this.encryptionKey = crypto.randomBytes(32);
 
     this.keyFingerprint = crypto
       .createHash("sha256")

@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import type { Firestore as AdminFirestore } from "firebase-admin/firestore";
 import type { BillingProvider } from "./providerSync";
+import { RUNTIME_CONFIG } from "../config/runtimeConfig";
 
 export type TreeLifecycleEventType =
   | "USER_REGISTERED"
@@ -177,7 +178,7 @@ export class ReferralTreeLedgerService {
     const configuredPath =
       params.persistFilePath !== undefined
         ? params.persistFilePath
-        : (process.env.REFERRAL_TREE_LOCAL_STORE_PATH ?? "/tmp/talkybean-referral-tree.json").trim();
+        : RUNTIME_CONFIG.tempStoragePaths.referralTree;
 
     this.persistFilePath =
       configuredPath && configuredPath.toLowerCase() !== "memory"

@@ -3,14 +3,35 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig, Plugin} from 'vite';
+import {BUSINESS_INFO, getPublicContactEmail} from './src/config/businessInfo';
 
-function stripDevUploadArtifacts(): Plugin {
+function finalizeStaticDistPackage(): Plugin {
   return {
-    name: 'strip-dev-upload-artifacts',
+    name: 'finalize-static-dist-package',
     closeBundle() {
-      const aistudioAssetsDir = path.resolve(__dirname, 'dist', 'assets', 'aistudio');
+      const distDir = path.resolve(__dirname, 'dist');
+      const aistudioAssetsDir = path.join(distDir, 'assets', 'aistudio');
       if (fs.existsSync(aistudioAssetsDir)) {
         fs.rmSync(aistudioAssetsDir, {recursive: true, force: true});
+      }
+
+      const activeEmail = getPublicContactEmail();
+      const contactLine = activeEmail
+        ? `- **Direct Business Email:** ${activeEmail}`
+        : `- **Direct Business Email:** ${BUSINESS_INFO.contactEmailPlaceholderLabel}`;
+
+      for (const file of ['llms.txt', 'llms-full.txt']) {
+        const targetPath = path.join(distDir, file);
+        if (fs.existsSync(targetPath)) {
+          const content = fs.readFileSync(targetPath, 'utf8');
+          if (content.includes('{{CONTACT_EMAIL_LINE}}')) {
+            fs.writeFileSync(
+              targetPath,
+              content.replace(/\{\{CONTACT_EMAIL_LINE\}\}/g, contactLine),
+              'utf8'
+            );
+          }
+        }
       }
     },
   };
@@ -18,7 +39,7 @@ function stripDevUploadArtifacts(): Plugin {
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), stripDevUploadArtifacts()],
+    plugins: [react(), tailwindcss(), finalizeStaticDistPackage()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

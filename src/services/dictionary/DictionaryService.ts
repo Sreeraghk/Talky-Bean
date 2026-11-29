@@ -396,7 +396,7 @@ export class DictionaryService {
 
       const endpoint = typeof window !== 'undefined'
         ? ApiService.getEndpointUrl('/api/ai/vocab-batch')
-        : (typeof process !== 'undefined' && process.env?.APP_URL ? `${process.env.APP_URL}/api/ai/vocab-batch` : null);
+        : 'https://talkybean.com/api/ai/vocab-batch';
 
       if (endpoint && selectedBatch.length > 0) {
         try {

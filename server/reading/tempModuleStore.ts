@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { RUNTIME_CONFIG } from "../config/runtimeConfig";
 
 export type ReadingJobStatus = "queued" | "processing" | "completed" | "failed";
 export type ReadingJobStage =
@@ -126,14 +127,10 @@ export class TempReadingModuleStore {
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor() {
-    const parsedTtlHours = parseFloat(process.env.READING_JOB_TTL_HOURS || "24");
-    const safeHours = Number.isFinite(parsedTtlHours) && parsedTtlHours > 0 ? Math.min(parsedTtlHours, 48) : 24;
-    this.ttlMs = Math.round(safeHours * 60 * 60 * 1000);
+    this.ttlMs = Math.round(RUNTIME_CONFIG.readingPipeline.jobTtlHours * 60 * 60 * 1000);
+    this.maxJobsInMemory = RUNTIME_CONFIG.readingPipeline.tempStoreMaxJobs;
 
-    const parsedMax = parseInt(process.env.READING_TEMP_STORE_MAX_JOBS || "2000", 10);
-    this.maxJobsInMemory = Number.isFinite(parsedMax) && parsedMax >= 50 ? parsedMax : 2000;
-
-    const configuredDir = (process.env.READING_TEMP_STORE_DIR ?? "/tmp/talkybean-reading-jobs").trim();
+    const configuredDir = RUNTIME_CONFIG.readingPipeline.tempStoreDir.trim();
     if (configuredDir && configuredDir.toLowerCase() !== "memory") {
       this.storeDir = path.resolve(configuredDir);
       this.initDiskDirectory();

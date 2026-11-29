@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { GoogleGenAI } from "@google/genai";
+import { RUNTIME_CONFIG } from "../config/runtimeConfig";
 
 export interface ContextCacheResolution {
   /** Gemini CachedContent resource name (e.g. "cachedContents/abc123") when active */
@@ -133,15 +134,10 @@ export class GeminiContextCacheManager {
   private readonly unsupportedModels = new Map<string, number>();
 
   constructor() {
-    const rawEnabled = (process.env.GEMINI_CONTEXT_CACHE_ENABLED ?? "true").trim().toLowerCase();
-    this.enabled = rawEnabled !== "false" && rawEnabled !== "0" && rawEnabled !== "off";
-
-    const parsedTtl = parseInt(process.env.GEMINI_CONTEXT_CACHE_TTL_SECONDS || "3600", 10);
-    this.ttlSeconds = Number.isFinite(parsedTtl) && parsedTtl >= 300 ? Math.min(parsedTtl, 86400) : 3600;
-
+    this.enabled = RUNTIME_CONFIG.readingPipeline.contextCacheEnabled;
+    this.ttlSeconds = RUNTIME_CONFIG.readingPipeline.contextCacheTtlSeconds;
     // Gemini explicit context caching typically enforces >= 1,024–4,096 tokens depending on model family.
-    const parsedMin = parseInt(process.env.GEMINI_CONTEXT_CACHE_MIN_TOKENS || "1024", 10);
-    this.minTokensThreshold = Number.isFinite(parsedMin) && parsedMin >= 256 ? parsedMin : 1024;
+    this.minTokensThreshold = RUNTIME_CONFIG.readingPipeline.contextCacheMinTokens;
   }
 
   public estimateTokens(text: string): number {

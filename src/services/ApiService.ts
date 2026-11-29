@@ -48,13 +48,6 @@ export class ApiService {
    * Resolves the base URL depending on platform and environment configuration
    */
   static getBaseUrl(): string {
-    const configuredBase = (typeof import.meta !== 'undefined' && (import.meta as any).env) 
-      ? (import.meta as any).env.VITE_API_BASE_URL 
-      : (typeof process !== 'undefined' ? process.env?.VITE_API_BASE_URL : undefined);
-    if (configuredBase && typeof configuredBase === 'string' && configuredBase.trim().length > 0) {
-      return configuredBase.trim().replace(/\/+$/, '');
-    }
-
     // In native Capacitor (Android / iOS), relative requests to /api fail because
     // the webview runs under capacitor:// or https://localhost.
     // Native apps must target the remote production backend API.

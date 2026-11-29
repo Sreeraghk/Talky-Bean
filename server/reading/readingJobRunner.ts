@@ -8,6 +8,7 @@ import {
   GeneratedReadingModulePayload,
   GeneratedReadingQuestionPayload
 } from "./tempModuleStore";
+import { RUNTIME_CONFIG } from "../config/runtimeConfig";
 
 /**
  * Lightweight, zero-dependency FIFO concurrency-bounded async queue.
@@ -160,21 +161,10 @@ export class ReadingModuleJobRunner {
     cacheManager: GeminiContextCacheManager,
     deps: ReadingJobRunnerDeps
   ) {
-    const parsedConcurrency = parseInt(process.env.GEMINI_CONCURRENCY || "5", 10);
-    this.concurrency = Number.isFinite(parsedConcurrency) && parsedConcurrency >= 1
-      ? Math.min(parsedConcurrency, 25)
-      : 5;
-
-    // Keep every single stage call strictly below the 120s host timeout (default 55s per stage)
-    const parsedStageTimeout = parseInt(process.env.GEMINI_STAGE_TIMEOUT_MS || "55000", 10);
-    this.stageTimeoutMs = Number.isFinite(parsedStageTimeout) && parsedStageTimeout >= 10000
-      ? Math.min(parsedStageTimeout, 95000)
-      : 55000;
-
-    const parsedRetries = parseInt(process.env.GEMINI_STAGE_MAX_RETRIES || "2", 10);
-    this.maxStageRetries = Number.isFinite(parsedRetries) && parsedRetries >= 0
-      ? Math.min(parsedRetries, 4)
-      : 2;
+    this.concurrency = RUNTIME_CONFIG.readingPipeline.concurrency;
+    // Keep every single stage call strictly below the 120s host timeout (55s per stage)
+    this.stageTimeoutMs = RUNTIME_CONFIG.readingPipeline.stageTimeoutMs;
+    this.maxStageRetries = RUNTIME_CONFIG.readingPipeline.maxStageRetries;
 
     this.queue = new BoundedAsyncQueue({ concurrency: this.concurrency });
     this.store = store;

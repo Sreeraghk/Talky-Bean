@@ -4,6 +4,7 @@ import path from "path";
 import type { Firestore as AdminFirestore } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import type { ReferralBillingEngine } from "../referrals/referralService";
+import { RUNTIME_CONFIG } from "../config/runtimeConfig";
 
 export type BroadcastAudience =
   | "preferred_user"
@@ -111,12 +112,8 @@ export class AdminBroadcastService {
     this.adminDb = params.adminDb;
     this.referralEngine = params.referralEngine;
     this.firestoreAvailable = Boolean(params.adminDb);
-    this.attachmentsDir = path.resolve(
-      process.env.ADMIN_ATTACHMENTS_DIR || "/tmp/talkybean-admin-attachments"
-    );
-    this.localMetaFile = path.resolve(
-      process.env.ADMIN_BROADCAST_STORE_PATH || "/tmp/talkybean-admin-broadcasts.json"
-    );
+    this.attachmentsDir = path.resolve(RUNTIME_CONFIG.tempStoragePaths.adminAttachmentsDir);
+    this.localMetaFile = path.resolve(RUNTIME_CONFIG.tempStoragePaths.adminBroadcasts);
 
     try {
       fs.mkdirSync(this.attachmentsDir, { recursive: true });

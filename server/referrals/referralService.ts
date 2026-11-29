@@ -17,6 +17,7 @@ import {
   sanitizeReferralCode
 } from "./billingMath";
 import { RealtimeEventHub } from "./realtimeHub";
+import { RUNTIME_CONFIG } from "../config/runtimeConfig";
 import {
   BillingProvider,
   LiveProviderSubscriptionSnapshot,
@@ -266,17 +267,15 @@ export class ReferralBillingEngine {
     this.treeLedger =
       params.treeLedger || new ReferralTreeLedgerService({ adminDb: params.adminDb });
     this.firestoreAvailable = Boolean(params.adminDb);
-    const defaultShareOrigin = (process.env.APP_URL || "https://talkybean.com").replace(/\/+$/, "");
     this.shareBaseUrl = (
       params.shareBaseUrl ||
-      process.env.REFERRAL_SHARE_BASE_URL ||
-      `${defaultShareOrigin}/r`
+      RUNTIME_CONFIG.referralShareBaseUrl
     ).replace(/\/+$/, "");
 
     const configuredPersist =
       params.persistFilePath !== undefined
         ? params.persistFilePath
-        : (process.env.REFERRAL_LOCAL_STORE_PATH ?? "/tmp/talkybean-referral-state.json").trim();
+        : RUNTIME_CONFIG.tempStoragePaths.referralState;
 
     this.persistFilePath =
       configuredPersist && configuredPersist.toLowerCase() !== "memory"
