@@ -40,10 +40,12 @@ export const RUNTIME_CONFIG = {
   // Authoritative descending Gemini Flash model fallback chain
   geminiModelChain: [
     "gemini-flash-latest",
+    "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.7-flash",
     "gemini-3.6-flash",
     "gemini-3.5-flash",
+    "gemini-2.5-flash",
   ] as const,
 
   // Balanced generous AI token budgets & anti-abuse rate limits
@@ -97,5 +99,6 @@ export const RUNTIME_CONFIG = {
     adminAttachmentsDir: "/tmp/talkybean-admin-attachments",
     adminBroadcasts: "/tmp/talkybean-admin-broadcasts.json",
     supportChats: "/tmp/talkybean-support-chats.json",
+    adultEligibility: "/tmp/talkybean-adult-eligibility.json",
   },
 } as const;

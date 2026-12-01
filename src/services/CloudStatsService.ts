@@ -903,6 +903,31 @@ export class CloudStatsService {
 
     return false;
   }
+
+  static async saveAdultConfirmationStatus(user?: User | null): Promise<boolean> {
+    const targetUser = user || this.currentUser;
+    if (!targetUser) return false;
+    const confirmedAt = Date.now();
+    try {
+      localStorage.setItem(`talkybean_age_confirmed_${targetUser.uid}`, JSON.stringify({
+        isAdultConfirmed: true,
+        confirmedAt
+      }));
+    } catch {}
+
+    if (this.db) {
+      try {
+        await setDoc(doc(this.db, 'users', targetUser.uid), {
+          isAdultConfirmed: true,
+          ageConfirmedAt: confirmedAt
+        }, { merge: true });
+        return true;
+      } catch (err) {
+        console.warn('[CloudStatsService] Client Firestore adult confirmation write notice:', err);
+      }
+    }
+    return false;
+  }
 }
 
 export enum OperationType {

@@ -25,10 +25,29 @@ import { SUPPORTED_LANGUAGES } from "./src/config/languages";
 import { TERMS_AND_CONDITIONS, PRIVACY_POLICY } from "./src/data/legalDocuments";
 import { RUNTIME_CONFIG } from "./server/config/runtimeConfig";
 
-// Initialize Firebase Admin SDK for Cloud Run / Server-side Firestore provisioning and ID-token verification
+// Guard process against lazy Google Cloud ADC rejection crashes on non-GCP hosts (e.g. Hostinger)
+process.on("unhandledRejection", (reason: any) => {
+  const msg = String(reason?.message || reason || "");
+  if (
+    msg.includes("Could not load the default credentials") ||
+    msg.includes("NO_ADC_FOUND") ||
+    msg.includes("METADATA_SERVER")
+  ) {
+    console.warn("[Firebase Admin]: Ignored non-GCP ADC rejection:", msg);
+    return;
+  }
+  console.error("[Server] Unhandled promise rejection:", reason);
+});
+
+// Initialize Firebase Admin SDK:
+// - adminAuth.verifyIdToken() requires NO Google Cloud credentials/IAM and works on every host (Hostinger, VPS, Cloud Run).
+// - adminDb / adminStorage require GCP Application Default Credentials (ADC); only initialize them when ADC is present
+//   so non-GCP hosts (e.g. Hostinger) never trigger an uncaught gRPC NO_ADC_FOUND worker crash.
 let adminDb: AdminFirestore | null = null;
 let adminAuth: AdminAuth | null = null;
 let adminStorage: ReturnType<typeof getAdminStorage> | null = null;
+let resolvedFirebaseProjectId: string = RUNTIME_CONFIG.firebase.defaultProjectId;
+let resolvedFirestoreDatabaseId: string = RUNTIME_CONFIG.firebase.defaultDatabaseId;
 try {
   let firebaseConfig: any = null;
   const configPath = path.resolve(process.cwd(), "firebase-applet-config.json");
@@ -43,6 +62,8 @@ try {
   // Authoritative project & database IDs from client applet config or built-in defaults
   const targetProjectId = firebaseConfig?.projectId || RUNTIME_CONFIG.firebase.defaultProjectId;
   const targetDatabaseId = firebaseConfig?.firestoreDatabaseId || RUNTIME_CONFIG.firebase.defaultDatabaseId;
+  resolvedFirebaseProjectId = targetProjectId;
+  resolvedFirestoreDatabaseId = targetDatabaseId;
 
   if (!getAdminApps().length) {
     initAdminApp({
@@ -50,10 +71,22 @@ try {
     });
   }
   const app = getAdminApps()[0];
-  adminDb = targetDatabaseId ? getAdminFirestore(app, targetDatabaseId) : getAdminFirestore(app);
   adminAuth = getAdminAuth(app);
-  adminStorage = getAdminStorage(app);
-  console.log(`[Firebase Admin]: Initialized successfully for project "${targetProjectId}" (database: "${targetDatabaseId || '(default)'}").`);
+
+  const hasExplicitKeyFile =
+    Boolean(process.env.GOOGLE_APPLICATION_CREDENTIALS) &&
+    fs.existsSync(process.env.GOOGLE_APPLICATION_CREDENTIALS as string);
+  const isRunningOnGcp =
+    Boolean(process.env.K_SERVICE || process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT) &&
+    process.env.METADATA_SERVER_DETECTION !== "none";
+
+  if (hasExplicitKeyFile || isRunningOnGcp) {
+    adminDb = targetDatabaseId ? getAdminFirestore(app, targetDatabaseId) : getAdminFirestore(app);
+    adminStorage = getAdminStorage(app);
+    console.log(`[Firebase Admin]: Initialized Auth + Firestore for project "${targetProjectId}" (database: "${targetDatabaseId || '(default)'}").`);
+  } else {
+    console.log(`[Firebase Admin]: Initialized Auth token verification for project "${targetProjectId}" (non-GCP host detected; using Firestore REST & local fallback instead of gRPC Admin Firestore).`);
+  }
 } catch (e: any) {
   console.warn("[Firebase Admin]: Fallback notice initializing admin SDK:", e?.message);
 }
@@ -303,39 +336,125 @@ async function startServer() {
     );
   }
 
-  // Adult (18+) Eligibility Verification Cache & Helper
-  const verifiedAdultsCache = new Map<string, number>();
+  function getBearerToken(req: express.Request): string | null {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
+    const token = authHeader.substring(7).trim();
+    return token || null;
+  }
 
-  async function verifyAdultEligibility(authUser: { uid: string; email?: string } | null): Promise<boolean> {
+  // Adult (18+) Eligibility Verification Cache (backed by /tmp store + Firestore REST for non-GCP hosts)
+  const verifiedAdultsCache = new Map<string, number>();
+  const adultEligibilityStorePath = path.resolve(RUNTIME_CONFIG.tempStoragePaths.adultEligibility);
+
+  try {
+    if (fs.existsSync(adultEligibilityStorePath)) {
+      const parsed = JSON.parse(fs.readFileSync(adultEligibilityStorePath, "utf-8"));
+      if (parsed && typeof parsed === "object") {
+        for (const [uid, ts] of Object.entries(parsed)) {
+          if (typeof uid === "string" && typeof ts === "number") {
+            verifiedAdultsCache.set(uid, ts);
+          }
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn("[Adult Eligibility] Local cache hydrate notice:", err?.message || err);
+  }
+
+  function persistAdultEligibilityLocal(uid: string, confirmedAt: number): void {
+    verifiedAdultsCache.set(uid, confirmedAt);
+    try {
+      const obj: Record<string, number> = {};
+      for (const [k, v] of verifiedAdultsCache.entries()) {
+        obj[k] = v;
+      }
+      fs.writeFileSync(adultEligibilityStorePath, JSON.stringify(obj), "utf-8");
+    } catch (err: any) {
+      console.warn("[Adult Eligibility] Local cache persist notice:", err?.message || err);
+    }
+  }
+
+  async function readAdultStatusViaFirestoreRest(uid: string, rawIdToken: string): Promise<boolean> {
+    try {
+      const dbSegment = encodeURIComponent(resolvedFirestoreDatabaseId || "(default)");
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(resolvedFirebaseProjectId)}/databases/${dbSegment}/documents/users/${encodeURIComponent(uid)}`;
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${rawIdToken}`
+        }
+      });
+      if (!resp.ok) return false;
+      const docJson: any = await resp.json();
+      return docJson?.fields?.isAdultConfirmed?.booleanValue === true;
+    } catch (err: any) {
+      console.warn("[Adult Eligibility REST Read Notice]:", err?.message || err);
+      return false;
+    }
+  }
+
+  async function writeAdultStatusViaFirestoreRest(uid: string, rawIdToken: string, confirmedAt: number): Promise<boolean> {
+    try {
+      const dbSegment = encodeURIComponent(resolvedFirestoreDatabaseId || "(default)");
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(resolvedFirebaseProjectId)}/databases/${dbSegment}/documents/users/${encodeURIComponent(uid)}?updateMask.fieldPaths=isAdultConfirmed&updateMask.fieldPaths=ageConfirmedAt`;
+      const resp = await fetch(url, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${rawIdToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          fields: {
+            isAdultConfirmed: { booleanValue: true },
+            ageConfirmedAt: { integerValue: String(Math.trunc(confirmedAt)) }
+          }
+        })
+      });
+      return resp.ok;
+    } catch (err: any) {
+      console.warn("[Adult Eligibility REST Write Notice]:", err?.message || err);
+      return false;
+    }
+  }
+
+  async function verifyAdultEligibility(
+    authUser: { uid: string; email?: string } | null,
+    rawIdToken?: string | null
+  ): Promise<boolean> {
     if (!authUser || !authUser.uid) return false;
-    
+
     // Server administrators are pre-verified adults
     if (isServerAdmin(authUser)) return true;
 
-    // Check fast in-memory cache (TTL: 5 minutes)
-    const cachedTime = verifiedAdultsCache.get(authUser.uid);
-    if (cachedTime && (Date.now() - cachedTime) < 300000) {
+    // Check fast in-memory + disk-hydrated cache
+    if (verifiedAdultsCache.has(authUser.uid)) {
       return true;
     }
 
-    if (!adminDb) {
-      console.warn("[Adult Eligibility] Database unavailable; failing closed.");
-      return false;
+    if (adminDb) {
+      try {
+        const userDoc = await adminDb.collection("users").doc(authUser.uid).get();
+        if (userDoc.exists && userDoc.data()?.isAdultConfirmed === true) {
+          persistAdultEligibilityLocal(authUser.uid, Date.now());
+          return true;
+        }
+      } catch (e: any) {
+        console.warn("[Adult Eligibility AdminDB Notice]:", e?.message || e);
+      }
     }
 
-    try {
-      const userDoc = await adminDb.collection("users").doc(authUser.uid).get();
-      if (!userDoc.exists) return false;
-      const data = userDoc.data();
-      if (data?.isAdultConfirmed === true) {
-        verifiedAdultsCache.set(authUser.uid, Date.now());
+    // Non-GCP host fallback (e.g. Hostinger): verify owner's /users/{uid} document via Firestore REST
+    // using the caller's own verified Firebase Auth Bearer token (enforces firestore.rules owner check).
+    if (rawIdToken) {
+      const confirmedInRest = await readAdultStatusViaFirestoreRest(authUser.uid, rawIdToken);
+      if (confirmedInRest) {
+        persistAdultEligibilityLocal(authUser.uid, Date.now());
         return true;
       }
-      return false;
-    } catch (e: any) {
-      console.error("[Adult Eligibility Check Error]:", e?.message || e);
-      return false;
     }
+
+    return false;
   }
 
   // Cryptographic Webhook Signature Verification for Dodo Payments (MEASURE 2)
@@ -1512,6 +1631,7 @@ async function startServer() {
   // =========================================================================
   app.post("/api/user/confirm-age", standardApiLimiter, async (req, res) => {
     try {
+      const rawIdToken = getBearerToken(req);
       const authUser = await verifyAuthUser(req);
       if (!authUser) {
         return res.status(401).json({ error: "Unauthorized: Valid Firebase authentication required." });
@@ -1522,19 +1642,31 @@ async function startServer() {
         return res.status(400).json({ error: "Invalid age confirmation payload. User must explicitly confirm 18+ eligibility." });
       }
 
+      const confirmedAt = Date.now();
+      persistAdultEligibilityLocal(authUser.uid, confirmedAt);
+
       if (adminDb) {
-        await adminDb.collection("users").doc(authUser.uid).set({
-          isAdultConfirmed: true,
-          ageConfirmedAt: Date.now()
-        }, { merge: true });
-        console.log(`[Adult Eligibility] Recorded 18+ confirmation for UID: ${authUser.uid}`);
+        try {
+          await adminDb.collection("users").doc(authUser.uid).set({
+            isAdultConfirmed: true,
+            ageConfirmedAt: confirmedAt
+          }, { merge: true });
+          console.log(`[Adult Eligibility] Recorded 18+ confirmation via AdminDB for UID: ${authUser.uid}`);
+        } catch (dbErr: any) {
+          console.warn(`[Adult Eligibility] AdminDB write fallback for UID ${authUser.uid}:`, dbErr?.message || dbErr);
+          if (rawIdToken) {
+            await writeAdultStatusViaFirestoreRest(authUser.uid, rawIdToken, confirmedAt);
+          }
+        }
+      } else if (rawIdToken) {
+        const restOk = await writeAdultStatusViaFirestoreRest(authUser.uid, rawIdToken, confirmedAt);
+        console.log(`[Adult Eligibility] Recorded 18+ confirmation for UID: ${authUser.uid} (Firestore REST synced: ${restOk})`);
       }
-      verifiedAdultsCache.set(authUser.uid, Date.now());
 
       return res.status(200).json({
         success: true,
         isAdultConfirmed: true,
-        confirmedAt: Date.now()
+        confirmedAt
       });
     } catch (err: any) {
       console.error("[Confirm Age Error]:", err?.message);
@@ -2322,24 +2454,29 @@ async function startServer() {
     // Dynamic alias pointing to the newest production Gemini Flash release
     if (clean === "gemini-flash-latest") return true;
 
+    // Explicit approved high-quality production Flash & Gemini 4 models
+    if (
+      clean === "gemini-4-hydrogen" ||
+      clean === "gemini-4-argon" ||
+      clean === "gemini-3.8-flash" ||
+      clean === "gemini-3.7-flash" ||
+      clean === "gemini-3.6-flash" ||
+      clean === "gemini-3.5-flash" ||
+      clean === "gemini-2.5-flash"
+    ) {
+      return true;
+    }
+
     // Check version numbers in format gemini-X.Y-flash
     const match = clean.match(/gemini-(\d+)(?:\.(\d+))?-flash/);
     if (match) {
       const major = parseInt(match[1], 10);
       const minor = match[2] ? parseInt(match[2], 10) : 0;
       const versionNum = major + (minor / 10);
-      // Strictly >= 3.5
-      return versionNum >= 3.5;
+      return versionNum >= 2.5;
     }
 
-    // Explicit approved high-quality models >= 3.5 Flash
-    return (
-      clean === "gemini-3.8-flash" ||
-      clean === "gemini-3.7-flash" ||
-      clean === "gemini-3.6-flash" ||
-      clean === "gemini-3.5-flash" ||
-      clean === "gemini-4-argon"
-    );
+    return false;
   }
 
   /**
@@ -3164,7 +3301,7 @@ async function startServer() {
         });
       }
 
-      const isEligibleAdult = await verifyAdultEligibility(authUser);
+      const isEligibleAdult = await verifyAdultEligibility(authUser, getBearerToken(req));
       if (!isEligibleAdult) {
         return res.status(403).json({
           error: "Adult eligibility required: Talky Bean is exclusively for learners aged 18 and older.",
@@ -3568,7 +3705,7 @@ Respond strictly with valid JSON adhering to this schema:
       if (req.headers.authorization) {
         authUser = await verifyAuthUser(req);
         if (authUser) {
-          const isAdultEligible = await verifyAdultEligibility(authUser);
+          const isAdultEligible = await verifyAdultEligibility(authUser, getBearerToken(req));
           if (!isAdultEligible) {
             return res.status(403).json({
               error: "Adult eligibility required: Talky Bean is exclusively for learners aged 18 and older. Please confirm your 18+ eligibility in the app to proceed.",
@@ -3650,7 +3787,13 @@ Respond strictly with valid JSON adhering to this schema:
       const candidateModels = getCandidateModelChain(typeof model === "string" ? model : undefined);
       selectedModel = candidateModels[0];
 
-      fs.appendFileSync("/tmp/proxy.log", `[${new Date().toISOString()}] Start request. modelParam=${model}, isLongForm=${isLongFormTask}, Chain: [${candidateModels.join(", ")}]\n`);
+      const appendProxyLog = (line: string) => {
+        try {
+          fs.appendFileSync("/tmp/proxy.log", line);
+        } catch {}
+      };
+
+      appendProxyLog(`[${new Date().toISOString()}] Start request. modelParam=${model}, isLongForm=${isLongFormTask}, Chain: [${candidateModels.join(", ")}]\n`);
       console.log(`[Proxy] Initiating AI request. Primary: ${candidateModels[0]}, Chain: [${candidateModels.join(", ")}], isLongForm: ${isLongFormTask}, Payload: ${contentLen} chars (~${estimatedInputTokens} tokens)`);
 
       const client = getAiClient();
@@ -3666,20 +3809,19 @@ Respond strictly with valid JSON adhering to this schema:
         }
         selectedModel = currentModel;
         const isLastModel = currentModel === candidateModels[candidateModels.length - 1];
-        const isFloorModel = currentModel === "gemini-3.5-flash";
+        const isFloorModel = currentModel === "gemini-2.5-flash" || currentModel === "gemini-3.5-flash";
 
         // Per-model bounded timer (max 5 minutes / 300,000ms) for long-form generation tasks (reading modules).
-        // Each model receives a brand-new timer from the moment it begins working.
-        // For interactive chat doubts, preserve the fast failover window (3.0s probe, 10s floor).
+        // Interactive chat & voice requests get 15s (25s on final fallback) to prevent premature network timeouts.
         const rawTimeoutMs = isLongFormTask
           ? (safeCustomTimeoutMs ?? DEFAULT_LONG_FORM_TIMEOUT_MS)
-          : (isLastModel || isFloorModel ? 10000 : 3000);
+          : (isLastModel || isFloorModel ? 25000 : 15000);
         const timeoutMs = Math.min(MAX_CUSTOM_TIMEOUT_MS, Math.max(MIN_CUSTOM_TIMEOUT_MS, rawTimeoutMs));
         const modelStart = Date.now();
         let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
 
         try {
-          fs.appendFileSync("/tmp/proxy.log", `[${new Date().toISOString()}] Trying model: ${currentModel} (timeout: ${timeoutMs}ms, fresh timer start)...\n`);
+          appendProxyLog(`[${new Date().toISOString()}] Trying model: ${currentModel} (timeout: ${timeoutMs}ms, fresh timer start)...\n`);
           const timeoutPromise = new Promise((_, reject) => {
             timeoutHandle = setTimeout(() => reject(new Error(`Timeout: Model ${currentModel} execution exceeded ${timeoutMs}ms window`)), timeoutMs);
           });
@@ -3704,7 +3846,7 @@ Respond strictly with valid JSON adhering to this schema:
             const modelElapsed = Date.now() - modelStart;
             modelReachabilityRegistry.recordSuccess(currentModel, modelElapsed);
             geminiCircuitBreaker.recordSuccess();
-            fs.appendFileSync("/tmp/proxy.log", `[${new Date().toISOString()}] Model SUCCESS: ${currentModel} in ${modelElapsed}ms (total: ${elapsed}ms)\n`);
+            appendProxyLog(`[${new Date().toISOString()}] Model SUCCESS: ${currentModel} in ${modelElapsed}ms (total: ${elapsed}ms)\n`);
             console.log(`[Proxy Success] Model: ${currentModel}, Duration: ${elapsed}ms, Cascades: ${cascadedCount}`);
             break;
           }
@@ -3713,7 +3855,7 @@ Respond strictly with valid JSON adhering to this schema:
           cascadedCount++;
           const modelElapsed = Date.now() - modelStart;
           modelReachabilityRegistry.recordFailure(currentModel, err, modelElapsed);
-          fs.appendFileSync("/tmp/proxy.log", `[${new Date().toISOString()}] Model FAILED/TIMED OUT: ${currentModel} after ${modelElapsed}ms -> ${err?.message}\n`);
+          appendProxyLog(`[${new Date().toISOString()}] Model FAILED/TIMED OUT: ${currentModel} after ${modelElapsed}ms -> ${err?.message}\n`);
           const status = err?.status || err?.response?.status;
           const msg = (err?.message || "").toLowerCase();
 
@@ -3857,7 +3999,7 @@ Respond strictly with valid JSON adhering to this schema:
       if (req.headers.authorization) {
         authUser = await verifyAuthUser(req);
         if (authUser) {
-          const isAdultEligible = await verifyAdultEligibility(authUser);
+          const isAdultEligible = await verifyAdultEligibility(authUser, getBearerToken(req));
           if (!isAdultEligible) {
             return res.status(403).json({
               error: "Adult eligibility required: Talky Bean is exclusively for learners aged 18 and older. Please confirm your 18+ eligibility in the app to proceed.",
@@ -3922,8 +4064,8 @@ Respond strictly with valid JSON adhering to this schema:
           continue;
         }
         const isLastModel = currentModel === candidateModels[candidateModels.length - 1];
-        const isFloorModel = currentModel === "gemini-3.5-flash";
-        const timeoutMs = (isLastModel || isFloorModel) ? 10000 : 3000;
+        const isFloorModel = currentModel === "gemini-2.5-flash" || currentModel === "gemini-3.5-flash";
+        const timeoutMs = (isLastModel || isFloorModel) ? 25000 : 15000;
         const modelStart = Date.now();
         let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
 

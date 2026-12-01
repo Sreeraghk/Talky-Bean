@@ -26,9 +26,10 @@ export function AgeVerificationModal({ onConfirmed, onUnderAgeBlocked, user }: A
         confirmedAt: Date.now()
       }));
 
-      // If user is authenticated, sync to server authoritatively
+      // If user is authenticated, sync to Firestore (owner document) and server authoritatively
       if (user) {
         try {
+          await CloudStatsService.saveAdultConfirmationStatus(user).catch(() => false);
           const idToken = await user.getIdToken();
           const response = await fetch(ApiService.getEndpointUrl('/api/user/confirm-age'), {
             method: 'POST',
