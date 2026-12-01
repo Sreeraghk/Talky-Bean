@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig, Plugin} from 'vite';
-import {BUSINESS_INFO, getPublicContactEmail} from './src/config/businessInfo';
+import {getPublicContactEmail} from './src/config/businessInfo';
 
 function finalizeStaticDistPackage(): Plugin {
   return {
@@ -16,20 +16,17 @@ function finalizeStaticDistPackage(): Plugin {
       }
 
       const activeEmail = getPublicContactEmail();
-      const contactLine = activeEmail
-        ? `- **Direct Business Email:** ${activeEmail}`
-        : `- **Direct Business Email:** ${BUSINESS_INFO.contactEmailPlaceholderLabel}`;
+      const contactLine = activeEmail ? `- **Direct Business Email:** ${activeEmail}` : '';
 
       for (const file of ['llms.txt', 'llms-full.txt']) {
         const targetPath = path.join(distDir, file);
         if (fs.existsSync(targetPath)) {
           const content = fs.readFileSync(targetPath, 'utf8');
           if (content.includes('{{CONTACT_EMAIL_LINE}}')) {
-            fs.writeFileSync(
-              targetPath,
-              content.replace(/\{\{CONTACT_EMAIL_LINE\}\}/g, contactLine),
-              'utf8'
-            );
+            const updated = contactLine
+              ? content.replace(/\{\{CONTACT_EMAIL_LINE\}\}/g, contactLine)
+              : content.replace(/\r?\n?\{\{CONTACT_EMAIL_LINE\}\}/g, '');
+            fs.writeFileSync(targetPath, updated, 'utf8');
           }
         }
       }

@@ -4232,9 +4232,7 @@ Respond strictly with valid JSON adhering to this schema:
 
   const getContactEmailLine = () => {
     const activeEmail = getPublicContactEmail();
-    return activeEmail
-      ? `- **Direct Business Email:** ${activeEmail}`
-      : `- **Direct Business Email:** ${BUSINESS_INFO.contactEmailPlaceholderLabel}`;
+    return activeEmail ? `- **Direct Business Email:** ${activeEmail}` : "";
   };
 
   const escapeHtmlAttr = (str: string) =>
@@ -4367,9 +4365,11 @@ Respond strictly with valid JSON adhering to this schema:
       try {
         const canonicalBase = getCanonicalBase();
         const raw = fs.readFileSync(existingPath, "utf8");
-        const rendered = raw
-          .replace(/https:\/\/talkybean\.com/g, canonicalBase)
-          .replace(/\{\{CONTACT_EMAIL_LINE\}\}/g, getContactEmailLine());
+        const contactLine = getContactEmailLine();
+        const withOrigin = raw.replace(/https:\/\/talkybean\.com/g, canonicalBase);
+        const rendered = contactLine
+          ? withOrigin.replace(/\{\{CONTACT_EMAIL_LINE\}\}/g, contactLine)
+          : withOrigin.replace(/\r?\n?\{\{CONTACT_EMAIL_LINE\}\}/g, "");
         res.setHeader("Content-Type", contentType);
         res.setHeader("Cache-Control", "public, max-age=3600");
         return res.status(200).send(rendered);
@@ -4407,7 +4407,9 @@ Respond strictly with valid JSON adhering to this schema:
 
   app.get("/contact.md", spaStaticLimiter, (_req, res) => {
     const base = getCanonicalBase();
-    const md = `# Contact & Support – ${BUSINESS_INFO.name}\n\n- **Canonical URL:** ${base}/contact\n- **Primary Active Support Channel:** ${BUSINESS_INFO.supportPortalName} (${BUSINESS_INFO.supportPortalLocation})\n${getContactEmailLine()}\n- **Grievance Acknowledgement SLA:** ${BUSINESS_INFO.grievanceAcknowledgementSla}\n- **Grievance Resolution SLA:** ${BUSINESS_INFO.grievanceResolutionSla}\n- **Self-Service Account Deletion:** ${base}/delete-account\n- **Operator Note:** ${BUSINESS_INFO.legalEntityNote}\n\n## Related Pages\n- [About ${BUSINESS_INFO.name}](${base}/about.md)\n- [Privacy Policy](${base}/privacy.md)\n- [Terms of Service](${base}/terms.md)\n`;
+    const contactEmailLine = getContactEmailLine();
+    const emailBullet = contactEmailLine ? `\n${contactEmailLine}` : "";
+    const md = `# Contact & Support – ${BUSINESS_INFO.name}\n\n- **Canonical URL:** ${base}/contact\n- **Primary Active Support Channel:** ${BUSINESS_INFO.supportPortalName} (${BUSINESS_INFO.supportPortalLocation})${emailBullet}\n- **Grievance Acknowledgement SLA:** ${BUSINESS_INFO.grievanceAcknowledgementSla}\n- **Grievance Resolution SLA:** ${BUSINESS_INFO.grievanceResolutionSla}\n- **Self-Service Account Deletion:** ${base}/delete-account\n- **Operator Note:** ${BUSINESS_INFO.legalEntityNote}\n\n## Related Pages\n- [About ${BUSINESS_INFO.name}](${base}/about.md)\n- [Privacy Policy](${base}/privacy.md)\n- [Terms of Service](${base}/terms.md)\n`;
     return sendMarkdown(res, md);
   });
 
@@ -4419,10 +4421,12 @@ Respond strictly with valid JSON adhering to this schema:
 
   const renderLegalMarkdown = (doc: typeof TERMS_AND_CONDITIONS, canonicalPath: string) => {
     const base = getCanonicalBase();
+    const contactEmailLine = getContactEmailLine();
+    const emailBullet = contactEmailLine ? `\n${contactEmailLine}` : "";
     const body = doc.sections
       .map((s) => `## ${s.heading}\n\n${s.content.trim()}`)
       .join("\n\n---\n\n");
-    return `# ${doc.title} – ${BUSINESS_INFO.name}\n\n- **Canonical URL:** ${base}${canonicalPath}\n- **Effective Date:** ${doc.effectiveDate}\n- **Last Updated:** ${doc.lastUpdated}\n${getContactEmailLine()}\n\n${body}\n`;
+    return `# ${doc.title} – ${BUSINESS_INFO.name}\n\n- **Canonical URL:** ${base}${canonicalPath}\n- **Effective Date:** ${doc.effectiveDate}\n- **Last Updated:** ${doc.lastUpdated}${emailBullet}\n\n${body}\n`;
   };
 
   app.get("/terms.md", spaStaticLimiter, (_req, res) => {

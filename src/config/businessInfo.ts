@@ -17,12 +17,11 @@ export const BUSINESS_INFO = {
   areaServed: 'Worldwide',
   minimumAge: 18,
   legalEntityNote:
-    'Operated in India as an independent Educational Technology (EdTech) software venture (corporate & MSME registration pending).',
+    'Operated in India as an independent Educational Technology (EdTech) software venture.',
 
-  // Business email slot: set your verified business email below and switch contactEmailActive to true once active
+  // Business email slot: set your verified business email below and switch contactEmailActive to true when ready
   contactEmail: '',
   contactEmailActive: false,
-  contactEmailPlaceholderLabel: 'Official business email will be published here once domain mailbox setup is complete.',
 
   // Primary active support channel
   supportPortalName: 'In-App Help & Support Portal',

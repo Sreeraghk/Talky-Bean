@@ -7,10 +7,10 @@
 - **Website:** https://talkybean.com/
 - **Brand Logo:** https://talkybean.com/brand-logo.svg
 - **Category:** Educational Technology (EdTech) / AI Language Learning Software
-- **Operator & Origin:** Operated in India as an independent Educational Technology software venture (formal corporate & MSME registration pending).
+- **Operator & Origin:** Operated in India as an independent Educational Technology software venture.
 - **Eligibility:** Strictly 18+ adult learners only.
 - **Primary Contact Channel:** Authenticated In-App Help & Support Portal (`Settings > Help & Support`) with server-issued ticket IDs, 24-hour acknowledgement, and 15-day statutory resolution.
-- **Business Email:** {{CONTACT_EMAIL_LINE}}
+{{CONTACT_EMAIL_LINE}}
 - **Public Trust Pages:**
   - Overview: https://talkybean.com/landing
   - About: https://talkybean.com/about

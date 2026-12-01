@@ -101,7 +101,7 @@ export function PublicTrustFooter({ onNavigate, compact = false, className = '' 
                 {activeEmail}
               </a>
             ) : (
-              <span>Support via In-App Portal · Business email coming soon</span>
+              <span>Support via In-App Portal</span>
             )}
           </p>
         </div>

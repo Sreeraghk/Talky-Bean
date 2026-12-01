@@ -7,14 +7,15 @@
 - **Website:** https://talkybean.com/
 - **Category:** Educational Technology (EdTech) / AI Language Learning Software
 - **Intended Audience:** Adult learners aged 18 and older preparing for international language exams, career relocation, travel, or everyday spoken fluency.
-- **Origin & Operator:** Operated in India as an independent EdTech software venture (corporate & MSME registration pending).
-- **Support & Contact:** Authenticated in-app Help & Support Portal (`Settings > Help & Support`) with 24-hour grievance acknowledgement and 15-day statutory resolution. {{CONTACT_EMAIL_LINE}}
+- **Origin & Operator:** Operated in India as an independent EdTech software venture.
+- **Support & Contact:** Authenticated in-app Help & Support Portal (`Settings > Help & Support`) with 24-hour grievance acknowledgement and 15-day statutory resolution.
+{{CONTACT_EMAIL_LINE}}
 
 ## Key Public Pages
 - [Web Application](https://talkybean.com/): Launch the Talky Bean interactive learning workspace.
 - [Product Overview & Pricing](https://talkybean.com/landing): Full feature overview, 11 supported languages, 14-day free trial, and FAQs.
 - [About Talky Bean](https://talkybean.com/about): Mission, 11 supported languages and proficiency exams, 18+ safety, single-user privacy isolation, and Indian EdTech compliance.
-- [Contact & Support](https://talkybean.com/contact): Support portal access, grievance redressal SLAs, business email status, and account deletion resources.
+- [Contact & Support](https://talkybean.com/contact): Support portal access, grievance redressal SLAs, and account deletion resources.
 - [Terms and Conditions of Service](https://talkybean.com/terms): Service terms, 18+ eligibility, AI disclosure, billing, referral discount rules, and Indian regulatory notices.
 - [Privacy Policy](https://talkybean.com/privacy): Data collected, how it is used, strict per-user data isolation, on-device speech recognition, DPDP Act 2023 rights, and retention.
 - [Account & Data Deletion Portal](https://talkybean.com/delete-account): Self-service permanent account and cloud data deletion.

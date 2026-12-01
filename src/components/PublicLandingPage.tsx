@@ -498,7 +498,7 @@ export function PublicLandingPage({
           </div>
 
           <div className="pt-4 border-t border-app-border/30 text-[11px] text-text-muted/80 text-center leading-relaxed max-w-4xl mx-auto">
-            Talky Bean is an independent Educational Technology (EdTech) platform operated in India (corporate &amp; MSME registration pending), aligned with India&apos;s DPDP Act, 2023, IT Rules, 2021 grievance redressal, Consumer Protection (E-Commerce) Rules, 2020, and 18% GST billing transparency. Talky Bean is strictly an educational self-study tool—it is not a SEBI-regulated financial advisory platform and not an online money-gaming or wagering service under PROGA 2025.
+            Talky Bean is an independent Educational Technology (EdTech) platform operated in India, aligned with India&apos;s DPDP Act, 2023, IT Rules, 2021 grievance redressal, Consumer Protection (E-Commerce) Rules, 2020, and 18% GST billing transparency. Talky Bean is strictly an educational self-study tool—it is not a SEBI-regulated financial advisory platform and not an online money-gaming or wagering service under PROGA 2025.
           </div>
         </div>
       </footer>

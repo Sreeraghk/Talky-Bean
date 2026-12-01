@@ -12,13 +12,11 @@ export interface LegalDocument {
 /**
  * Centralized Legal & Identity Configuration
  * All operator and contact details are defined here.
- * Note: Formal company incorporation is pending founder registration.
  */
 export const LEGAL_CONFIG = {
   APP_NAME: "Talky Bean",
-  OPERATOR_LABEL: "The Operator of Talky Bean (independent software venture; corporate entity registration pending)",
-  IS_REGISTERED_COMPANY: false,
-  CONTACT_PORTAL_NOTE: "Users may submit inquiries, support tickets, and legal/data requests directly through the authenticated in-app Help & Support Portal (Settings > Help & Support). Direct public email support will be announced upon official domain mailbox activation.",
+  OPERATOR_LABEL: "The Operator of Talky Bean (independent educational technology software venture)",
+  CONTACT_PORTAL_NOTE: "Users may submit inquiries, support tickets, and legal/data requests directly through the authenticated in-app Help & Support Portal (Settings > Help & Support).",
   EFFECTIVE_DATE: "October 10, 2026",
   LAST_UPDATED: "November 28, 2026"
 };
@@ -31,7 +29,7 @@ export const TERMS_AND_CONDITIONS: LegalDocument = {
     {
       id: "intro",
       heading: "1. Acceptance of Terms & Adult-Only Eligibility (18+)",
-      content: `Welcome to Talky Bean ("Talky Bean", "the Service", "the App", "we", "us", or "our"), an independent educational technology application operated by its founder ("the Operator"). Formal private limited company incorporation is currently pending.
+      content: `Welcome to Talky Bean ("Talky Bean", "the Service", "the App", "we", "us", or "our"), an independent educational technology application operated by its founder ("the Operator").
 
 By creating an account, accessing, downloading, or using the Talky Bean web application, native mobile applications (iOS and Android), or any associated services, you ("User", "you") confirm that you have read, understood, and agreed to be bound by these Terms and Conditions ("Terms") and our Privacy Policy. If you do not agree to these Terms, you must not access or use Talky Bean.
 
@@ -198,7 +196,7 @@ Users can submit support inquiries, data requests, or complaints directly throug
     {
       id: "india-compliance-disclaimers",
       heading: "13. Indian Regulatory Compliance, Grievance Redressal & Sectoral Disclaimers",
-      content: `Talky Bean operates from India as an independent Educational Technology (EdTech) software venture (formal MSME/Udyam and private limited corporate registration pending) and adheres to applicable Indian digital, tax, and consumer protection frameworks:
+      content: `Talky Bean operates from India as an independent Educational Technology (EdTech) software venture and adheres to applicable Indian digital, tax, and consumer protection frameworks:
 
 a. Governing Law & Jurisdiction (India):
 These Terms shall be governed by and construed in accordance with the laws of India, including the Information Technology Act, 2000, the Digital Personal Data Protection (DPDP) Act, 2023, and the Consumer Protection (E-Commerce) Rules, 2020, subject to mandatory local consumer protections where you reside.
@@ -231,7 +229,7 @@ export const PRIVACY_POLICY: LegalDocument = {
       content: `Talky Bean ("we", "us", "our") is dedicated to safeguarding your personal privacy and protecting the information you share while practicing language skills. This Privacy Policy explains how personal data is collected, processed, stored, and deleted when you interact with the Talky Bean web and mobile applications.
 
 Data Controller / Operator:
-Talky Bean is operated by an independent founder ("the Operator"). Corporate registration is currently pending.
+Talky Bean is operated by an independent founder ("the Operator").
 Contact & Inquiries: Users may submit privacy inquiries and data requests through the authenticated in-app Help & Support Portal (Settings > Help & Support).`
     },
     {

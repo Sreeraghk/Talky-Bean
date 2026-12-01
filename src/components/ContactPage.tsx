@@ -100,8 +100,8 @@ export function ContactPage({
           </p>
         </section>
 
-        {/* Two Primary Contact Channels */}
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Primary Contact Channels */}
+        <section className={`grid grid-cols-1 ${activeEmail ? 'md:grid-cols-2' : ''} gap-6`}>
           {/* Primary Active Channel: In-App Help & Support Portal */}
           <article className="bg-card-bg border border-app-border rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-6">
             <div className="space-y-3">
@@ -119,7 +119,7 @@ export function ContactPage({
               </div>
             </div>
 
-            <div>
+            <div className="space-y-4">
               <button
                 type="button"
                 onClick={handleSupportAction}
@@ -128,18 +128,24 @@ export function ContactPage({
                 <span>{isAuthenticated ? 'Open Help & Support Portal' : 'Sign In to Open Support Portal'}</span>
                 <ArrowRight size={15} />
               </button>
+
+              {!activeEmail && (
+                <div className="text-xs text-text-subtle border-t border-app-border pt-4">
+                  {BUSINESS_INFO.legalEntityNote}
+                </div>
+              )}
             </div>
           </article>
 
-          {/* Business Email Placeholder / Future Direct Email */}
-          <article className="bg-card-bg border border-app-border rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-6">
-            <div className="space-y-3">
-              <div className="flex items-center gap-2 text-text-muted text-sm font-semibold">
-                <Mail size={17} />
-                <span>Business Email Channel</span>
-              </div>
-              <h2 className="text-xl font-bold text-text-main">Direct Email Inquiries</h2>
-              {activeEmail ? (
+          {/* Direct Business Email Channel (appears automatically once configured in businessInfo.ts) */}
+          {activeEmail && (
+            <article className="bg-card-bg border border-app-border rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-6">
+              <div className="space-y-3">
+                <div className="flex items-center gap-2 text-text-muted text-sm font-semibold">
+                  <Mail size={17} />
+                  <span>Direct Email Channel</span>
+                </div>
+                <h2 className="text-xl font-bold text-text-main">Direct Email Inquiries</h2>
                 <div className="space-y-3">
                   <p className="text-sm text-text-muted leading-relaxed">
                     Reach our team directly via email for press, institutional partnerships, or legal notices:
@@ -161,22 +167,13 @@ export function ContactPage({
                     </button>
                   </div>
                 </div>
-              ) : (
-                <div className="space-y-2.5">
-                  <p className="text-sm text-text-muted leading-relaxed">
-                    {BUSINESS_INFO.contactEmailPlaceholderLabel}
-                  </p>
-                  <p className="text-xs text-text-subtle leading-relaxed">
-                    In the meantime, all customer support, billing inquiries, and formal DPDP Act / IT Rules grievance notices are actively handled through the authenticated {BUSINESS_INFO.supportPortalName}.
-                  </p>
-                </div>
-              )}
-            </div>
+              </div>
 
-            <div className="text-xs text-text-subtle border-t border-app-border pt-4">
-              {BUSINESS_INFO.legalEntityNote}
-            </div>
-          </article>
+              <div className="text-xs text-text-subtle border-t border-app-border pt-4">
+                {BUSINESS_INFO.legalEntityNote}
+              </div>
+            </article>
+          )}
         </section>
 
         {/* Self-Service Privacy & Account Actions */}
